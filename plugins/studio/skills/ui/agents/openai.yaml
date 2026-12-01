@@ -1,0 +1,5 @@
+interface:
+  display_name: "UI"
+  short_description: "Create, redesign or audit UI with accessibility checks"
+policy:
+  allow_implicit_invocation: false
