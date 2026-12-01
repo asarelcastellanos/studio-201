@@ -1,0 +1,5 @@
+interface:
+  display_name: "Retro"
+  short_description: "Review a session for friction and propose fixes"
+policy:
+  allow_implicit_invocation: false

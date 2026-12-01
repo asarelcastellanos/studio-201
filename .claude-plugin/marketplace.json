@@ -8,6 +8,11 @@
       "name": "studio-pane",
       "source": "./plugins/studio-pane",
       "description": "Side pane with session info, Claude and Codex usage, and running agents"
+    },
+    {
+      "name": "studio",
+      "source": "./plugins/studio",
+      "description": "Studio commands for engineering work: /fix, /feature, /build, /overhaul, /ui, /retro and the /studio router"
     }
   ]
 }
