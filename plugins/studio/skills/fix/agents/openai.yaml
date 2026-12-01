@@ -1,0 +1,5 @@
+interface:
+  display_name: "Fix"
+  short_description: "Fix a bug with a failing repro, bisect and a sized PR"
+policy:
+  allow_implicit_invocation: false
