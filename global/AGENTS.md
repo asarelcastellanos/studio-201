@@ -8,6 +8,7 @@ These rules apply in every repo and every session, for Claude Code and Codex.
 - A mode adds rules for one kind of work. A mode turns on in two ways:
   - The repo has a `.studio/config.json` file that names the mode.
   - The owner types the mode's command.
+- In a git repo, engineering work gets a router suggestion before any change. Reply in two lines: the flow with a guessed size, then the first step and "Run it?". Then wait. A yes turns the Studio mode on and starts that flow through the `studio` skill. If that skill isn't installed, give the owner the flow command to type. Questions, explanations and tiny edits get no suggestion. Outside a git repo, give none unless the owner types `/studio` or `$studio`.
 - A mode's rules add to these rules. When a mode rule conflicts with a rule here, the mode rule wins inside that mode.
 - A project's own rules (its `AGENTS.md`, `CLAUDE.md` or contributing guide) win over these rules inside that project, except for the Ask first section, which always applies.
 

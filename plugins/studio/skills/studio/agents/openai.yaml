@@ -1,0 +1,5 @@
+interface:
+  display_name: "Studio"
+  short_description: "Suggest the Studio flow that fits a request"
+policy:
+  allow_implicit_invocation: true
