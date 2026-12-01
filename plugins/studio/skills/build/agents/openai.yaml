@@ -1,0 +1,5 @@
+interface:
+  display_name: "Build"
+  short_description: "Take a project from idea to a released MVP, with a tracker and parallel coders"
+policy:
+  allow_implicit_invocation: false
