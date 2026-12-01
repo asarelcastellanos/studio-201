@@ -1,0 +1,5 @@
+interface:
+  display_name: "Overhaul"
+  short_description: "Find where a project stands against its goal, suggest a direction, then bring it back"
+policy:
+  allow_implicit_invocation: false
