@@ -1,0 +1,5 @@
+interface:
+  display_name: "Feature"
+  short_description: "Add a capability, sized small, medium or large, with proved claims"
+policy:
+  allow_implicit_invocation: false
