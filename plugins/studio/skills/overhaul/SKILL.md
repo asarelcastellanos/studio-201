@@ -1,11 +1,11 @@
 ---
 name: overhaul
-description: Bring an existing project back to life, back to a usable state or out of heavy bloat. Rebuilds what the project set out to do, checks what it can do now, grades its health and bloat, suggests 2 or 3 directions, then runs /build's grill, plan and loop to get there. With "rescore" it measures again and compares. Only the owner starts it.
+description: Assess an existing project and improve it. Reads what it set out to do, what it does now and how its code is built, grades health, bloat and architecture for JavaScript and Python, suggests 2 or 3 directions (revive, finish, re-center, slim, restructure or v2), then runs /build's grill, plan and loop to get there. With "rescore" it measures again and compares. Only the owner starts it.
 disable-model-invocation: true
 argument-hint: "[nothing | rescore]"
 ---
 
-The owner asked you to overhaul this project. First you find out where it stands: what it set out to do, what it does now, how healthy and how bloated it is. Steps 1 to 5 change nothing. Then you suggest where to take it, the owner picks, and `/build`'s grill, plan and loop do the work. You state every assumption and wait for a yes before you act on it.
+The owner asked you to overhaul this project, to revive it or to improve it. First you find out where it stands: what it set out to do, what it does now, how healthy and how bloated it is and how its code is built. Steps 1 to 5 change nothing. Then you suggest where to take it, the owner picks, and `/build`'s grill, plan and loop do the work. You state every assumption and wait for a yes before you act on it.
 
 `<skill>` below means the folder that holds this `SKILL.md`. In Claude Code it is also `${CLAUDE_SKILL_DIR}`. `<shared>` means `<skill>/../../shared`. `<build>` means `<skill>/../build`. `<ui>` means `<skill>/../ui`. `studio.py` means `python3 -I <shared>/scripts/studio.py`. Every subcommand has `--help`.
 
@@ -15,7 +15,7 @@ Codex note: the `workspace-write` sandbox blocks writes to `.git`, local servers
 
 | File | Read when |
 | --- | --- |
-| `references/assess.md` | Steps 1 to 5. Intent, journeys, scorecard, `notes.json`, the report |
+| `references/assess.md` | Steps 1 to 5. Intent, journeys, scorecard, architecture, `notes.json`, the report |
 | `references/changes.md` | Steps 6 to 8. Targets, patterns, pins, cuts, slimming, the cleanup batch |
 | `<build>/references/grill.md` | Step 6. Grill rules, scope, versioning, `product.md` |
 | `<build>/references/plan.md` | Steps 7 and 8. Tickets, the loop, merges |
@@ -38,7 +38,9 @@ Steps 1 to 5 only read and run. Start with `studio.py overhaul guard snapshot`. 
 
 3. **Reality.** Drive each confirmed journey as a claim in the fresh clone (`references/assess.md`, "Journeys"): a test, a `curl` or the web QA harness at the saved widths. Record works, partial, broken, missing or diverged, with the proof, in `notes.json`. List drift both ways: built but not in the goal, in the goal but not built.
 
-4. **Health.** Run `studio.py overhaul measure`. It grades every row from a number with fixed A and F anchors. Tools it lacks run through `npx` or the clone and are never added to the project. A row that can't run says "not measured" with the command. Never guess a row. If the project has UI, run `/ui audit` (audit only) and record `ui_p0` in `notes.json`, then measure again.
+4. **Health.** Run `studio.py overhaul measure`. It grades every row from a number with fixed A and F anchors. Tools it lacks run through `npx`, `uvx` (Python) or the clone and are never added to the project. A row that can't run says "not measured" with the command. Never guess a row. If the project has UI, run `/ui audit` (audit only) and record `ui_p0` in `notes.json`, then measure again.
+
+4b. **Architecture.** Run `studio.py overhaul arch`. It prints the module map, the top 10 hotspots, the do-not-refactor list, change coupling and cycles, and saves `.studio/overhaul/arch.json`. Read each top hotspot and drop false positives with a reason. Write 3 to 7 observations under `arch.observations` in `notes.json`, or one `structure_fine` reason (`references/assess.md`, "Architecture"). Propose no interfaces or redesigns before the owner picks a direction.
 
 5. **Report.** Write 2 or 3 ranked directions and one recommendation in `notes.json` (`references/assess.md`, "Directions"). Run `studio.py overhaul notes --final`, then `studio.py overhaul report`. Show the report in a code block. Offer it as a private artifact page if the owner wants to share it. Run `guard check` one last time.
 
@@ -59,7 +61,7 @@ Steps 1 to 5 only read and run. Start with `studio.py overhaul guard snapshot`. 
    - A doc-slim PR lists every removed fact in a `| Fact | From | To |` table under `## What changed`. Run `studio.py overhaul slimcheck --body <file>` before review.
    - A change that doesn't drop its measure is reverted, not merged.
 
-9. **Rescore.** Run `studio.py overhaul baseline`, `studio.py overhaul measure` and `studio.py overhaul report --rescore`. The report shows each row before and after. Tick the tracker's build stage on the close branch as in `/build`. Suggest `/retro` and `/audit`.
+9. **Rescore.** Run `studio.py overhaul baseline`, `studio.py overhaul measure` and `studio.py overhaul report --rescore`. The report shows each row before and after, the complexity, hotspot, cycle and duplication rows included. Tick the tracker's build stage on the close branch as in `/build`. Suggest `/retro` and `/audit`.
 
 10. **Report.** At each stop, use this shape in a code block:
 

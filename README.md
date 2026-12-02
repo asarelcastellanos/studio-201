@@ -89,7 +89,7 @@ Slash commands for kinds of work. They ship in the `studio` plugin and run in Cl
 | /fix | Fixes a bug. A repro fails first, then passes |
 | /feature | Adds a capability to an existing project |
 | /build | Takes a new project from an idea to the MVP |
-| /overhaul | Grades a project's health and bloat, then runs a plan to revive it |
+| /overhaul | Grades a project's health, bloat and architecture, then runs a plan to improve it |
 | /ui | Creates, redesigns or audits UI |
 | /retro | Reviews a session where the agent struggled |
 | /studio | Suggests which command fits a request |

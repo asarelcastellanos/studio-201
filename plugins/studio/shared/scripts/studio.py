@@ -22,7 +22,7 @@ Subcommands:
   tickets   the /build ticket table: plan, parallel picks, coder worktrees, merges
   wirecheck check the wireframe/ folder: pages, states, black and white, links
   release   release check and release notes from squash commits (/build)
-  overhaul  /overhaul: read-only guard, baseline, scorecard, report, plan, cleanup and slim checks
+  overhaul  /overhaul: read-only guard, baseline, scorecard, architecture, report, plan, cleanup and slim checks
 
 Run `studio.py <subcommand> --help` for the flags. Every subcommand takes
 `--root` (default: the git top level of the current folder).
@@ -64,10 +64,89 @@ NPM_DEFAULT_TEST = 'echo "Error: no test specified" && exit 1'
 
 # ---------- helpers ----------
 
+# Tools for /overhaul and the Python adapter. uv lives in ~/.cache/studio-overhaul unless the system has one.
+# Every tool is pinned. Do not pin a release younger than two weeks.
+TOOLS_DIR = Path.home() / ".cache" / "studio-overhaul"
+PINS = {"uv": "0.13.9", "grimp": "3.20", "import-linter": "2.17", "lizard": "1.26.1", "complexipy": "9.0.0",
+        "jscpd": "5.4.3", "deptry": "0.25.1", "pip-audit": "2.10.1", "knip": "6.49.0", "typescript": "5.9.3",
+        "ruff": "0.17.6"}
+TOOLS_PYTHON = "3.13"
+
+
+def system_uv():
+    """A uv on the owner's PATH, ignoring Studio's own copy."""
+    ours = str(TOOLS_DIR / "bin")
+    path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if p.rstrip("/") != ours)
+    return shutil.which("uv", path=path)
+
+
+def base_env():
+    """os.environ, plus Studio's uv on PATH (after the owner's own) and its cache dirs when Studio's uv is the one used."""
+    env = dict(os.environ)
+    ours = TOOLS_DIR / "bin"
+    if (ours / "uv").exists() and not system_uv():
+        env["PATH"] = env.get("PATH", "") + os.pathsep + str(ours)
+        for k, sub in (("UV_CACHE_DIR", "uv-cache"), ("UV_PYTHON_INSTALL_DIR", "pythons"),
+                       ("UV_PYTHON_BIN_DIR", "python-bin"), ("UV_TOOL_DIR", "uv-tools"), ("UV_TOOL_BIN_DIR", "uv-tool-bin")):
+            env.setdefault(k, str(TOOLS_DIR / sub))
+    if TOOLS_DIR.exists():
+        env.setdefault("PYLINTHOME", str(TOOLS_DIR / "pylint"))
+    return env
+
+
+def ensure_uv(quiet=False):
+    """Path to uv. Uses the system uv, else Studio's copy, else installs the pinned uv into ~/.cache/studio-overhaul/bin
+    with UV_UNMANAGED_INSTALL, which writes no receipt to ~/.config and touches no shell profile. None if that fails."""
+    s = system_uv()
+    if s:
+        return s
+    ours = TOOLS_DIR / "bin" / "uv"
+    if ours.exists():
+        return str(ours)
+    if not shutil.which("curl"):
+        return None
+    (TOOLS_DIR / "bin").mkdir(parents=True, exist_ok=True)
+    if not quiet:
+        print(f"installing uv {PINS['uv']} into {TOOLS_DIR / 'bin'} (no shell profile or ~/.config change)", flush=True)
+    env = dict(os.environ, UV_UNMANAGED_INSTALL=str(TOOLS_DIR / "bin"), UV_NO_MODIFY_PATH="1", INSTALLER_NO_MODIFY_PATH="1")
+    try:
+        p = subprocess.run(f"curl -LsSf https://astral.sh/uv/{PINS['uv']}/install.sh | sh", shell=True,
+                           capture_output=True, text=True, timeout=300, env=env)
+    except subprocess.TimeoutExpired:
+        return None
+    if p.returncode or not ours.exists():
+        if not quiet:
+            print("uv install failed: " + ((p.stdout or "") + (p.stderr or "")).strip()[-300:])
+        return None
+    return str(ours)
+
+
+def q(s):
+    """Shell-quote one argument."""
+    return "'" + str(s).replace("'", "'\"'\"'") + "'"
+
+
+def uvx_cmd(pkg, args, exe=None, python=TOOLS_PYTHON):
+    """A pinned `uvx`: uv tool run --from <pkg>==<pin> <exe> <args>. None when uv is missing."""
+    uv = ensure_uv(quiet=True)
+    if not uv:
+        return None
+    return f"{q(uv)} tool run --python {python} --from {pkg}=={PINS[pkg]} {exe or pkg} {args}"
+
+
+def npx_cmd(pkg, args):
+    """A pinned `npx --yes <pkg>@<pin>`. None when npx is missing."""
+    if not shutil.which("npx"):
+        return None
+    return f"npx --yes {pkg}@{PINS[pkg]} {args}"
+
+
 def sh(cmd, cwd, timeout=600, env=None, check=False):
     """Run a shell command, return (code, combined output)."""
+    if env is None:
+        env = base_env()
     try:
-        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True,
+        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace",
                            timeout=timeout, env=env)
         out = (p.stdout or "") + (p.stderr or "")
         if check and p.returncode:
@@ -138,7 +217,7 @@ def count_tests(out):
     if m:
         f = re.search(r"^FAILED \((?:failures=(\d+))?(?:, )?(?:errors=(\d+))?", out, re.M)
         return int(m.group(1)), (int(f.group(1) or 0) + int(f.group(2) or 0)) if f else 0
-    m = re.search(r"=+ (?:(\d+) failed, )?(\d+) passed", out)              # pytest
+    m = re.search(r"(?:^|=+ )(?:(\d+) failed, )?(\d+) passed", out, re.M)  # pytest, with or without -q
     if m:
         return int(m.group(2)) + int(m.group(1) or 0), int(m.group(1) or 0)
     return None, None
@@ -172,7 +251,7 @@ class Server:
             sys.exit("--serve needs a `run` command in .studio/config.json")
         port = free_port()
         cmd = self.cmd.replace("<port>", str(port))
-        env = dict(os.environ, PORT=str(port))
+        env = dict(base_env(), PORT=str(port))
         self.logf = tempfile.TemporaryFile(mode="w+")
         self.proc = subprocess.Popen(cmd, shell=True, cwd=self.cwd, env=env, stdout=self.logf,
                                      stderr=subprocess.STDOUT, start_new_session=True)
@@ -241,7 +320,7 @@ class Worktree:
 
 def run_repro(cmd, cwd, cfg, serve, ready_path, timeout, extra_env=None):
     """Run the repro once. With serve, start the app first and export STUDIO_URL."""
-    env = dict(os.environ, **(extra_env or {}))
+    env = dict(base_env(), **(extra_env or {}))
     if serve:
         with Server(cfg, cwd, ready_path) as srv:
             env["STUDIO_URL"] = srv.url
@@ -332,6 +411,251 @@ def detect_web(root):
     return {"adapter": "web", "profile": profile, "package_manager": pm, "commands": cmds}, findings
 
 
+PY_MARKERS = ["pyproject.toml", "setup.py", "setup.cfg"]
+
+
+def has_python_markers(root):
+    return any((root / f).exists() for f in PY_MARKERS) or bool(list(root.glob("requirements*.txt")))
+
+
+def read_pyproject(root):
+    """Facts from pyproject.toml: table names, requires-python, dependency names, scripts.
+    Uses tomllib on Python 3.11+, else a regex fallback (system Python may be 3.9)."""
+    p = root / "pyproject.toml"
+    text = p.read_text(errors="replace") if p.exists() else ""
+    info = {"text": text, "tables": set(), "requires_python": None, "deps": [], "scripts": False, "groups": []}
+    if not text:
+        return info
+    data = None
+    try:
+        import tomllib  # Python 3.11+
+        data = tomllib.loads(text)
+    except Exception:
+        data = None
+    if data is not None:
+        def walk(d, pre):
+            for k, v in d.items():
+                if isinstance(v, dict):
+                    info["tables"].add(pre + k)
+                    walk(v, pre + k + ".")
+        walk(data, "")
+        proj = data.get("project") or {}
+        info["requires_python"] = proj.get("requires-python")
+        deps = list(proj.get("dependencies") or [])
+        for v in (proj.get("optional-dependencies") or {}).values():
+            deps += list(v)
+        for v in (data.get("dependency-groups") or {}).values():
+            deps += [x for x in v if isinstance(x, str)]
+        info["groups"] = list((data.get("dependency-groups") or {}).keys())
+        poetry = ((data.get("tool") or {}).get("poetry") or {})
+        deps += list((poetry.get("dependencies") or {}).keys()) + list((poetry.get("dev-dependencies") or {}).keys())
+        for g in (poetry.get("group") or {}).values():
+            deps += list((g.get("dependencies") or {}).keys())
+        info["deps"] = deps
+        info["scripts"] = bool(proj.get("scripts")) or bool(poetry.get("scripts"))
+        return info
+    for m in re.finditer(r"^\s*\[\[?([^\]]+)\]\]?\s*$", text, re.M):
+        name = m.group(1).strip().replace('"', "")
+        parts = name.split(".")
+        for i in range(1, len(parts) + 1):
+            info["tables"].add(".".join(parts[:i]))
+    m = re.search(r"^\s*requires-python\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
+    info["requires_python"] = m.group(1) if m else None
+    info["deps"] = re.findall(r"^\s*[\"']([A-Za-z0-9_.\-\[\]]+)\s*[<>=!~;\[ \"']", text, re.M)
+    info["deps"] += re.findall(r"^\s*([A-Za-z0-9_\-]+)\s*=\s*(?:[\"'{])", text, re.M)
+    info["scripts"] = "project.scripts" in info["tables"] or "tool.poetry.scripts" in info["tables"]
+    m = re.search(r"^\[dependency-groups\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    info["groups"] = re.findall(r"^([A-Za-z0-9][\w-]*)\s*=", m.group(1), re.M) if m else []
+    return info
+
+
+def py_version_pick(root, pp):
+    """The Python minor for a pip venv: lowest requires-python, else the lowest CI matrix entry, else 3.13."""
+    m = re.search(r">=?\s*(3\.\d+)", pp.get("requires_python") or "")
+    if m:
+        return m.group(1)
+    wf = root / ".github" / "workflows"
+    vers = set()
+    if wf.is_dir():
+        for f in wf.glob("*.y*ml"):
+            t = f.read_text(errors="replace")
+            for block in re.findall(r"python(?:-version)?s?\s*:\s*\[([^\]]+)\]", t):
+                vers.update(re.findall(r"3\.(\d+)", block))
+            vers.update(re.findall(r"python-version\s*:\s*[\"']?3\.(\d+)", t))
+    good = sorted(int(v) for v in vers if int(v) >= 10)
+    return f"3.{good[0]}" if good else "3.13"
+
+
+def ci_setup_steps(root):
+    """Shell steps that run before the test step in CI, such as `touch` or `cp` of a settings file, plus env keys."""
+    wf = root / ".github" / "workflows"
+    steps, envs = [], set()
+    if not wf.is_dir():
+        return steps, envs
+    for f in sorted(wf.glob("*.y*ml")):
+        lines = f.read_text(errors="replace").splitlines()
+        for i, l in enumerate(lines):
+            cmd = re.sub(r"^\s*(?:-\s*)?(?:run\s*:\s*)?", "", l).strip()
+            if (re.match(r"(touch|cp|mv|ln -s)\s|echo .*>\s*\S", cmd) and "$GITHUB_" not in cmd
+                    and cmd not in steps):
+                steps.append(cmd)
+            m = re.match(r"^\s+([A-Z][A-Z0-9_]+)\s*:\s*\S", l)
+            if m and any("env:" in x for x in lines[max(0, i - 6):i]):
+                envs.add(m.group(1))
+    return steps, envs
+
+
+def detect_python(root):
+    """Python adapter: package manager from the lockfile, the configured test, check and lint, and a run command."""
+    pp = read_pyproject(root)
+    text_of = lambda n: (root / n).read_text(errors="replace") if (root / n).exists() else ""
+    cfg_txt, tox_txt = text_of("setup.cfg"), text_of("tox.ini")
+    tables = pp["tables"]
+    reqs = sorted(p.name for p in root.glob("requirements*.txt")) + \
+        sorted(str(p.relative_to(root)) for p in root.glob("requirements/*.txt"))
+    findings = []
+    locks = [("uv.lock", "uv", "uv sync --locked", "uv run --frozen "),
+             ("poetry.lock", "poetry", "poetry install --no-interaction", "poetry run "),
+             ("pdm.lock", "pdm", "pdm install --frozen-lockfile", "pdm run "),
+             ("Pipfile.lock", "pipenv", "pipenv sync --dev", "pipenv run ")]
+    pm = install = runner = None
+    for f, name, cmd, run_pre in locks:
+        if (root / f).exists():
+            pm, install, runner = name, cmd, run_pre
+            break
+    dev_groups = "".join(f" --group {g}" for g in pp["groups"] if g in ("dev", "test", "tests", "typing", "lint"))
+    if not pm:
+        ver = py_version_pick(root, pp)
+        if "tool.poetry" in tables:
+            pm, install, runner = "poetry", "poetry install --no-interaction", "poetry run "
+            findings.append("poetry project with no poetry.lock, so installs are not reproducible. Commit one.")
+        elif reqs:
+            pm, runner = "pip", ".venv/bin/"
+            install = f"uv venv .venv --python {ver} && uv pip install --python .venv " + " ".join("-r " + r for r in reqs)
+            if not any(re.search(r"==", text_of(r)) for r in reqs):
+                findings.append("requirements files pin no versions, so installs are not reproducible.")
+        else:
+            pm, runner = "pip", ".venv/bin/"
+            install = f"uv venv .venv --python {ver} && uv pip install --python .venv -e .{dev_groups}"
+            findings.append("no lockfile or pinned requirements, so installs are not reproducible. Commit one.")
+    alldeps = "\n".join(pp["deps"]).lower() + "\n" + "\n".join(text_of(r) for r in reqs).lower() + \
+        cfg_txt.lower() + text_of("Pipfile").lower()
+
+    def has(*names):
+        return any(re.search(r"(^|[\s\"'\[,=])" + re.escape(n) + r"(?![a-z0-9_-])", alldeps, re.M) for n in names)
+
+    cmds = {"install": install, "build": None}
+    # test
+    pytest_cfg = ("tool.pytest" in tables or "tool.pytest.ini_options" in tables or (root / "pytest.ini").exists()
+                  or (root / "conftest.py").exists() or "[tool:pytest]" in cfg_txt or "[pytest]" in tox_txt
+                  or has("pytest"))
+    if (root / "manage.py").exists() and not has("pytest-django"):
+        cmds["test"] = runner + "python manage.py test"
+    elif pytest_cfg:
+        cmds["test"] = runner + "pytest -p no:cacheprovider"
+    elif (root / "tox.ini").exists() or "tool.tox" in tables:
+        cmds["test"] = runner + "tox"
+    elif (root / "noxfile.py").exists():
+        cmds["test"] = runner + "nox"
+    else:
+        cmds["test"] = None
+    # check: the CI's own command when it names one, since config alone may give no targets
+    ci = "\n".join(f.read_text(errors="replace") for f in (root / ".github" / "workflows").glob("*.y*ml")) \
+        if (root / ".github" / "workflows").is_dir() else ""
+
+    def ci_cmd(tool):
+        for line in ci.splitlines():
+            line = re.sub(r"^\s*(?:-\s*)?(?:run\s*:\s*)?", "", line)
+            for part in re.split(r"&&|;|\|\|", line):
+                part = re.sub(r"^\s*(?:python3? -m |uv run (?:--\S+ )*|\.venv/bin/)", "", part.strip())
+                if re.match(tool + r"(\s|$)", part):
+                    return part.split("#")[0].strip()
+        return None
+
+    if "tool.mypy" in tables or (root / "mypy.ini").exists() or (root / ".mypy.ini").exists() or "[mypy" in cfg_txt:
+        # bare mypy needs `files` in its config, else it stops with "Missing target"
+        mcfg = pp["text"] + cfg_txt + text_of("mypy.ini") + text_of(".mypy.ini")
+        target = "" if re.search(r"^\s*files\s*=", mcfg, re.M) else " ".join(py_packages(root)[1])
+        cmds["check"] = runner + (ci_cmd("mypy") or ("mypy " + target).strip())
+    elif "tool.pyright" in tables or (root / "pyrightconfig.json").exists():
+        cmds["check"] = runner + (ci_cmd("pyright") or "pyright")
+    else:
+        cmds["check"] = None
+    # lint: only a linter the project configures. ruff never fixes.
+    if "tool.ruff" in tables or (root / "ruff.toml").exists() or (root / ".ruff.toml").exists():
+        cmds["lint"] = (runner + "ruff check --no-fix .") if has("ruff") else f"uvx ruff@{PINS['ruff']} check --no-fix ."
+    elif (root / ".flake8").exists() or "[flake8]" in cfg_txt + tox_txt:
+        cmds["lint"] = runner + "flake8"
+    elif (root / ".pylintrc").exists() or (root / "pylintrc").exists() or "tool.pylint" in tables:
+        cmds["lint"] = runner + "pylint " + " ".join(py_packages(root)[1] or ["."])
+    else:
+        cmds["lint"] = None
+    # run
+    run = None
+    if (root / "manage.py").exists():
+        profile, run = "django", runner + "python manage.py runserver 127.0.0.1:<port> --noreload"
+    elif has("fastapi"):
+        profile = "fastapi"
+        mod = find_app_module(root, r"^(\w+)\s*=\s*FastAPI\(")
+        if mod:
+            run = runner + f"uvicorn {mod[0]}:{mod[1]} --port <port>"
+        else:
+            findings.append("FastAPI in the deps, but no `app = FastAPI(` found, so there is no run command.")
+    elif has("flask"):
+        profile = "flask"
+        mod = find_app_module(root, r"^(\w+)\s*=\s*Flask\(")
+        run = runner + (f"flask --app {mod[0]} run --port <port>" if mod else "flask run --port <port>")
+    elif pp["scripts"] or "console_scripts" in cfg_txt:
+        profile = "cli"
+    else:
+        profile = "library"
+    cmds["run"] = run
+    steps, envs = ci_setup_steps(root)
+    if steps:
+        findings.append("CI runs setup steps before the tests, which a fresh clone may need: " + "; ".join(steps[:4]))
+    if envs:
+        findings.append("CI sets env vars the tests may need: " + ", ".join(sorted(envs)[:8]))
+    return {"adapter": "python", "profile": profile, "package_manager": pm, "commands": cmds}, findings
+
+
+def find_app_module(root, pat):
+    """(dotted module, variable) of the first tracked .py file that assigns the app, such as app = FastAPI(."""
+    rx = re.compile(pat, re.M)
+    pyroot = root / "src" if (root / "src").is_dir() and not (root / "src" / "__init__.py").exists() else root
+    files = git("ls-files '*.py'", root, check=False).splitlines()
+    files.sort(key=lambda f: (f.count("/"), "test" in f, f))
+    for f in files:
+        if re.search(r"(^|/)(tests?|docs|examples)/|(^|/)test_", f):
+            continue
+        p = root / f
+        try:
+            m = rx.search(p.read_text(errors="replace"))
+        except OSError:
+            continue
+        if m:
+            try:
+                rel = p.relative_to(pyroot)
+            except ValueError:
+                rel = Path(f)
+            mod = ".".join(rel.with_suffix("").parts)
+            return (mod[:-9] if mod.endswith(".__init__") else mod), m.group(1)
+    return None
+
+
+def py_packages(root):
+    """(folder that holds the packages, top-level package names) for a flat or src layout."""
+    skip = {"tests", "test", "docs", "doc", "examples", "example", "scripts", "migrations", "build", "dist", "venv",
+            "node_modules", "site-packages", "benchmarks", "tools"}
+    for base in (root / "src", root):
+        if not base.is_dir():
+            continue
+        pk = sorted(p.parent.name for p in base.glob("*/__init__.py")
+                    if p.parent.name not in skip and not p.parent.name.startswith(".") and p.parent.name.isidentifier())
+        if pk:
+            return base, pk
+    return root, []
+
+
 def detect_static(root):
     return {"adapter": "web", "profile": "static", "package_manager": None,
             "commands": {"install": None, "build": None, "check": None, "lint": None, "test": None,
@@ -367,6 +691,11 @@ def cmd_detect(a):
         return
     if (root / "package.json").exists():
         cfg, findings = detect_web(root)
+        if has_python_markers(root):
+            findings.append("Python files sit next to package.json (pyproject.toml, setup.py or requirements). "
+                            "The web adapter wins at the root. Detect the Python app on its own folder if it has one.")
+    elif has_python_markers(root):
+        cfg, findings = detect_python(root)
     elif (root / "index.html").exists():
         cfg, findings = detect_static(root)
     else:
@@ -388,6 +717,10 @@ def cmd_detect(a):
            "status": {}, "min_tests": None, "fail_allow": [],
            "widths": (existing or {}).get("widths")}
     took = {}
+    if a.run and any(re.match(r"uvx? ", c or "") or " uv " in (c or "") for c in cfg["commands"].values()):
+        if not ensure_uv():
+            findings.append("the commands need uv and it could not be installed, so they will fail. "
+                            f"Install uv {PINS['uv']} or give the commands with --manual.")
     if a.run:
         order = ["install", "build", "check", "lint", "test"]
         for k in order:
@@ -1036,7 +1369,9 @@ DOC_RULES = [
 PRODUCT_HEADINGS = ["Problem", "For", "MVP", "Journeys", "Later", "Constraints", "Done when", "Decisions"]
 SPEC_HEADINGS = ["Goal", "Claims", "Not doing", "Decisions", "Open questions"]
 README_MAX = 150
-SKIP_DIRS = {"node_modules", ".git", ".studio", "dist", "build", ".next", "out", "vendor", ".venv", ".ui-run"}
+SKIP_DIRS = {"node_modules", ".git", ".studio", "dist", "build", ".next", "out", "vendor", ".venv", ".ui-run",
+             "venv", ".tox", ".nox", "__pycache__", ".mypy_cache", ".ruff_cache", "site-packages"}
+CODE_SKIP_DIRS = SKIP_DIRS | {"migrations"}  # migrations are generated, so code metrics skip them
 
 
 def adr_sentences(text):
@@ -2035,14 +2370,23 @@ def cmd_release(a):
 # ---------- overhaul ----------
 
 OV_DIR = ".studio/overhaul"
-OV_TARGETS = ["revive", "finish", "re-center", "slim", "v2"]
+OV_TARGETS = ["revive", "finish", "re-center", "slim", "restructure", "v2"]
 OV_PATTERNS = ["pin", "cut", "slim-docs", "slim-github", "version-bump", "parallel-change",
-               "branch-by-abstraction", "strangler-fig", "fix", "feature"]
+               "branch-by-abstraction", "strangler-fig", "fix", "feature",
+               "ratchet", "tidy", "deepen", "type-ratchet", "codemod"]
 OV_STATUS = {"works": 0.0, "partial": 0.5, "broken": 1.0, "missing": 1.0, "diverged": 1.0}
 CODE_EXT = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".astro", ".py", ".rb", ".go",
             ".rs", ".swift", ".kt", ".java", ".cs", ".php", ".css", ".scss", ".html", ".sql", ".sh"}
-IGNORE_RE = re.compile(r"@ts-ignore|@ts-nocheck|@ts-expect-error|eslint-disable|# type: ignore|# noqa|# pragma: no cover")
-FOCUS_RE = re.compile(r"\b(?:it|test|describe)\.(?:only|skip|todo)\(|\bx(?:it|describe)\(|@pytest\.mark\.skip")
+IGNORE_RE = re.compile(r"@ts-ignore|@ts-nocheck|@ts-expect-error|eslint-disable|#\s*type:\s*ignore|#\s*noqa|"
+                       r"#\s*pragma:\s*no\s*cover|#\s*pyright:\s*ignore|#\s*ty:\s*ignore|#\s*pylint:\s*disable|"
+                       r"#\s*nosec|#\s*ruff:\s*noqa")
+# A Python ignore with no rule code silences everything on the line (or file), so it counts 3.
+BLANKET_RE = re.compile(r"#\s*(?:type|pyright|ty):\s*ignore(?!\[)|#\s*(?:ruff:\s*)?noqa(?!\s*:)|"
+                        r"#\s*nosec(?!\s*:?\s*B\d)|#\s*pylint:\s*disable\s*=\s*all\b")
+FOCUS_RE = re.compile(r"\b(?:it|test|describe)\.(?:only|skip|todo)\(|\bx(?:it|describe)\(")
+# Python: xfail without strict=True, unittest skip decorators, pytest.mark.skip with no reason.
+PY_FOCUS_RE = re.compile(r"@pytest\.mark\.xfail\b(?!.*strict\s*=\s*True)|@(?:unittest\.)?skip(?:If|Unless)?\(|"
+                         r"@pytest\.mark\.skip\b(?!if)(?!\s*\(\s*(?:reason\s*=|[\"']))")
 SECRET_RE = re.compile(r"AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9]{32,}|"
                        r"xox[bap]-[A-Za-z0-9-]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
 # Each scorecard row: what the number is, the A anchor, the F anchor (lower is better for every row).
@@ -2056,6 +2400,11 @@ OV_ROWS = [
     ("deps", "Dependencies", "majors behind + 3 x high or critical vulnerabilities", 0, 10),
     ("security", "Security", "secret patterns found in history", 0, 1),
     ("code", "Code bloat", "share of code lines in unused files", 0, 0.2),
+    ("complexity", "Complexity risk", "share of code lines in functions with cyclomatic complexity over 20", 0, 0.15),
+    ("hotspots", "Hotspot risk", "share of the last 12 months' file changes landing in files that hold a function "
+                                 "over 20", 0, 0.5),
+    ("cycles", "Cycles", "share of code files in an import cycle (Python: module-level imports)", 0, 0.1),
+    ("duplication", "Duplication", "share of code lines in clones", 0.03, 0.2),
     ("docs", "Docs bloat", "Markdown lines per code line, outside Studio's capped docs", 0.03, 0.25),
     ("github", "GitHub bloat", "breaches of bloat rules: extra labels, finding issues, issues with no "
                                "milestone, future-version issues, PRs over 1,000 lines, titles over 50", 0, 50),
@@ -2184,7 +2533,7 @@ def code_files(root):
     out = []
     for f in git("ls-files", root, check=False).splitlines():
         p = root / f
-        if p.suffix in CODE_EXT and p.is_file() and not any(x in SKIP_DIRS for x in Path(f).parts):
+        if p.suffix in CODE_EXT and p.is_file() and not any(x in CODE_SKIP_DIRS for x in Path(f).parts):
             out.append(f)
     return out
 
@@ -2194,6 +2543,760 @@ def line_count(p):
         return len(p.read_text(errors="replace").splitlines())
     except OSError:
         return 0
+
+
+# ---------- overhaul: architecture (complexity, hotspots, cycles, duplication, module map) ----------
+
+ARCH_VERSION = 4
+PY_EXT = {".py"}
+JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
+TEST_DIRS = {"tests", "test", "__tests__", "e2e", "fixtures", "__fixtures__", "__mocks__"}
+NOT_APP_TOP = {"examples", "example", "docs", "doc", "docker"}
+GEN_DIRS = {"generated", "__generated__", "migrations", "vendor", "vendored", "third_party", "_vendor"}
+CPLX_LIMIT = 20       # a function over this cyclomatic complexity is "complex"
+COUPLING_MIN = 5      # shared commits
+COUPLING_DEGREE = 0.3  # shared commits over the pair's average commits
+CHANGESET_MAX = 30    # commits touching more code files than this are mass edits and skip coupling
+PY_EOL = {"3.8": "2024-10", "3.9": "2025-10", "3.10": "2026-10", "3.11": "2027-10", "3.12": "2028-10",
+          "3.13": "2029-10"}
+PY_ENTRY_RE = re.compile(r"(^|\.)(tests?|test_[^.]*|conftest|migrations(\..*)?|management\.commands\.[^.]+|settings"
+                         r"|local_settings|urls|wsgi|asgi|__main__|apps|admin|models|signals|context_processors"
+                         r"|templatetags\.[^.]+|main|cli|app)$")
+
+
+def arch_stack(cfg, app):
+    if cfg.get("adapter") == "python":
+        return "python"
+    if (app / "package.json").exists():
+        return "js"
+    if has_python_markers(app):
+        return "python"
+    return None
+
+
+def app_file(f, stack):
+    """App code only: no tests, conftest, examples, docs, migrations, generated or vendored code."""
+    p = Path(f)
+    if p.suffix not in (PY_EXT if stack == "python" else JS_EXT):
+        return False
+    parts = p.parts
+    if parts and parts[0] in NOT_APP_TOP:
+        return False
+    if any(x in SKIP_DIRS or x in TEST_DIRS or x in GEN_DIRS or x.startswith(".") for x in parts[:-1]):
+        return False
+    n = p.name
+    if (n.startswith("test_") or n.endswith("_test.py") or n in ("test.py", "tests.py", "conftest.py")
+            or re.search(r"\.(test|spec)\.[^.]+$", n) or re.search(r"\.generated\.|\.min\.js$|\.d\.[mc]?ts$|_pb2\.py$", n)):
+        return False
+    return True
+
+
+def parse_json_tail(out):
+    """The first JSON object or list in a tool's output, skipping log lines before it."""
+    for i, ch in enumerate(out):
+        if ch in "{[":
+            try:
+                return json.JSONDecoder().raw_decode(out[i:])[0]
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def scc(nodes, edges):
+    """Strongly connected components with more than one node (Tarjan, iterative)."""
+    idx, low, on, st, comps, n = {}, {}, set(), [], [], [0]
+    for s in sorted(nodes):
+        if s in idx:
+            continue
+        idx[s] = low[s] = n[0]; n[0] += 1; st.append(s); on.add(s)
+        work = [(s, iter(sorted(edges.get(s, ()))))]
+        while work:
+            v, it = work[-1]
+            pushed = False
+            for w in it:
+                if w not in nodes:
+                    continue
+                if w not in idx:
+                    idx[w] = low[w] = n[0]; n[0] += 1; st.append(w); on.add(w)
+                    work.append((w, iter(sorted(edges.get(w, ())))))
+                    pushed = True
+                    break
+                if w in on:
+                    low[v] = min(low[v], idx[w])
+            if pushed:
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[v])
+            if low[v] == idx[v]:
+                c = []
+                while True:
+                    w = st.pop(); on.discard(w); c.append(w)
+                    if w == v:
+                        break
+                if len(c) > 1:
+                    comps.append(sorted(c))
+    return sorted(comps, key=len, reverse=True)
+
+
+def run_lizard(app, files, outdir):
+    """Per-function cyclomatic complexity from lizard: list of (file, start, end, ccn). (None, reason) on failure."""
+    lst = outdir / "lizard-files.txt"
+    lst.write_text("\n".join(files) + "\n")
+    cmd = uvx_cmd("lizard", f"-f {q(lst)} --csv")
+    if not cmd:
+        return None, "uv is missing and could not be installed"
+    code, out = sh(cmd, app, timeout=900)
+    import csv
+    funcs = []
+    for r in csv.reader(out.splitlines()):
+        if len(r) >= 11 and r[1].isdigit() and r[9].isdigit() and r[10].isdigit():
+            funcs.append((os.path.normpath(r[6]), int(r[9]), int(r[10]), int(r[1])))
+    if not funcs and files:
+        return None, f"lizard gave no functions (exit {code}): " + out.strip()[-200:]
+    return funcs, None
+
+
+def git_churn(app):
+    """Commits per path and the code-file set of each commit, last 12 months, no merges, relative to the app folder."""
+    code, out = sh("git log --since=12.months --no-merges --numstat --relative --format=--%h", app, timeout=300)
+    if code:
+        return None, None, out.strip()[-200:]
+    commits, sets, cur = {}, [], None
+    for l in out.splitlines():
+        if l.startswith("--"):
+            cur = set()
+            sets.append(cur)
+            continue
+        parts = l.split("\t")
+        if len(parts) == 3 and cur is not None:
+            path = parts[2]
+            m = re.match(r"^(.*)\{(.*) => (.*)\}(.*)$", path)
+            if m:
+                path = (m.group(1) + m.group(3) + m.group(4)).replace("//", "/")
+            elif " => " in path:
+                path = path.split(" => ")[1]
+            cur.add(path)
+    for s in sets:
+        for f in s:
+            commits[f] = commits.get(f, 0) + 1
+    return commits, sets, None
+
+
+def py_scan_main(argv):
+    """Runs under uv's Python 3.13 with grimp: `studio.py _pyscan <folder> <pkg,pkg>`. Prints the import graph as JSON.
+    Never imports project code. TYPE_CHECKING imports are dropped. Each edge says if any of its imports is module-level."""
+    import ast
+    base, pkgs = argv[0], [p for p in argv[1].split(",") if p]
+    sys.path.insert(0, base)
+    try:
+        import grimp
+        g = grimp.build_graph(*pkgs, exclude_type_checking_imports=True, cache_dir=None)
+    except Exception as e:
+        print(json.dumps({"error": f"{type(e).__name__}: {e}"[:400]}))
+        return
+
+    def path(m):
+        b = os.path.join(base, *m.split("."))
+        return b + ".py" if os.path.exists(b + ".py") else os.path.join(b, "__init__.py")
+
+    fnl = {}
+
+    def fn_lines(m):
+        if m not in fnl:
+            s = set()
+            try:
+                with open(path(m), encoding="utf-8", errors="replace") as fh:
+                    tree = ast.parse(fh.read())
+                for n in ast.walk(tree):
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        s.update(range(n.lineno, (n.end_lineno or n.lineno) + 1))
+            except Exception:
+                pass
+            fnl[m] = s
+        return fnl[m]
+
+    out = {"grimp": getattr(grimp, "__version__", PINS["grimp"]), "modules": {}, "edges": []}
+    for m in sorted(g.modules):
+        p = path(m)
+        out["modules"][m] = os.path.relpath(p, base) if os.path.exists(p) else None
+        for b in sorted(g.find_modules_directly_imported_by(m)):
+            det = g.get_import_details(importer=m, imported=b) or []
+            mod_level = (not det) or any(d["line_number"] not in fn_lines(m) for d in det)
+            out["edges"].append([m, b, 1 if mod_level else 0, max(1, len(det))])
+    print(json.dumps(out))
+
+
+def py_graph(app):
+    """grimp graph of the app's packages through uv. Returns (graph dict, None) or (None, reason)."""
+    base, pkgs = py_packages(app)
+    if not pkgs:
+        return None, "no Python package (a folder with __init__.py) found"
+    uv = ensure_uv(quiet=True)
+    if not uv:
+        return None, "uv is missing and could not be installed"
+    me = Path(__file__).resolve()
+    cmd = (f"{q(uv)} run --no-project --python {TOOLS_PYTHON} --with grimp=={PINS['grimp']} "
+           f"python -I {q(me)} _pyscan {q(base)} {','.join(pkgs)}")
+    code, out = sh(cmd, app, timeout=600)
+    data = parse_json_tail(out[out.find('{"'):] if '{"' in out else out)
+    if not isinstance(data, dict) or data.get("error") or "modules" not in data:
+        return None, "grimp failed: " + ((data or {}).get("error") if isinstance(data, dict) else out.strip()[-200:])
+    rel = base.relative_to(app)
+    data["files"] = {m: (str(rel / f) if str(rel) != "." else f) for m, f in data["modules"].items() if f}
+    data["base"], data["packages"] = str(rel), pkgs
+    return data, None
+
+
+def strip_jsonc(t):
+    t = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", t, flags=re.S)
+    return re.sub(r",(\s*[}\]])", r"\1", t)
+
+
+JS_IMPORT_RE = re.compile(
+    r"^\s*(?:import|export)\s+(type\s+)?([\w*$\s{},]*?)\s*from\s*['\"]([^'\"]+)['\"]"   # import x from / export {} from
+    r"|^\s*import\s+['\"]([^'\"]+)['\"]"                                              # side-effect import
+    r"|\brequire\(\s*['\"]([^'\"]+)['\"]\s*\)",                                       # require
+    re.M)
+
+
+def js_graph(app, files):
+    """Runtime import graph of JS and TS files: relative imports and tsconfig paths, type-only imports dropped."""
+    fileset = set(files)
+    alias, base_url = [], None
+    tc = app / "tsconfig.json"
+    if tc.exists():
+        try:
+            co = json.loads(strip_jsonc(tc.read_text(errors="replace"))).get("compilerOptions") or {}
+            base_url = co.get("baseUrl")
+            for k, targets in (co.get("paths") or {}).items():
+                for t in targets:
+                    alias.append((k, os.path.normpath(os.path.join(base_url or ".", t))))
+        except (json.JSONDecodeError, AttributeError):
+            pass
+    exts = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
+
+    def resolve(p):
+        p = os.path.normpath(p)
+        cands = [p + e for e in exts] + [os.path.join(p, "index" + e) for e in exts[1:]]
+        if re.search(r"\.[mc]?js$", p):
+            stem = re.sub(r"\.[mc]?js$", "", p)
+            cands += [stem + e for e in (".ts", ".tsx", ".mts", ".cts")]
+        for c in cands:
+            if c in fileset:
+                return c
+        return None
+
+    edges = {}
+    for f in files:
+        try:
+            text = (app / f).read_text(errors="replace")
+        except OSError:
+            continue
+        out = set()
+        for m in JS_IMPORT_RE.finditer(text):
+            if m.group(3):
+                if m.group(1):
+                    continue
+                spec_ = m.group(2) or ""
+                inner = re.search(r"\{([^}]*)\}", spec_)
+                outside = re.sub(r"\{[^}]*\}", "", spec_).strip(" ,")
+                if inner and not outside:
+                    names = [x.strip() for x in inner.group(1).split(",") if x.strip()]
+                    if names and all(x.startswith("type ") for x in names):
+                        continue
+                target = m.group(3)
+            else:
+                target = m.group(4) or m.group(5)
+            r = None
+            if target.startswith("."):
+                r = resolve(os.path.join(os.path.dirname(f), target))
+            else:
+                for k, t in alias:
+                    if k.endswith("*") and target.startswith(k[:-1]):
+                        r = resolve(t.replace("*", target[len(k) - 1:]))
+                    elif target == k:
+                        r = resolve(t)
+                    if r:
+                        break
+                if not r and base_url:
+                    r = resolve(os.path.join(base_url, target))
+            if r and r != f:
+                out.add(r)
+        edges[f] = out
+    return edges
+
+
+def area_of(parts, depth):
+    return "/".join(parts[:depth]) if parts else "(root)"
+
+
+def module_map(nodes, edges, lines, stack, depth0):
+    """Group nodes into 5 to 12 areas and count imports between areas, at most 40 edges."""
+    def parts(n):
+        # Python: the module's package (a top module such as pkg.settings joins pkg). JS: the file's folder.
+        if stack == "python":
+            return n.split(".") if n in pkgs else n.split(".")[:-1]
+        return list(Path(n).parts[:-1])
+
+    pkgs = {m for m in nodes if any(o.startswith(m + ".") for o in nodes)} if stack == "python" else set()
+    sep = "." if stack == "python" else "/"
+    depth = depth0
+    for _ in range(4):
+        areas = {n: sep.join(parts(n)[:depth]) or "(root)" for n in nodes}
+        if len(set(areas.values())) >= 5 or depth >= depth0 + 3:
+            break
+        depth += 1
+    if len(set(areas.values())) < 2:
+        # a flat package, such as click: the map is the module graph itself
+        areas = {n: n for n in nodes}
+    # split an area that holds more than half the files, such as src/ in a web app
+    for _ in range(3):
+        cnt0 = {}
+        for a in areas.values():
+            cnt0[a] = cnt0.get(a, 0) + 1
+        big = max(cnt0, key=cnt0.get)
+        if cnt0[big] <= len(nodes) / 2 or len(cnt0) >= 12:
+            break
+        dep = (big.count(sep) + 1) if big != "(root)" else 0
+        new = {n: (sep.join(parts(n)[:dep + 1]) or big) if a == big else a for n, a in areas.items()}
+        if not len(cnt0) < len(set(new.values())) <= 16:  # a split into many small areas hides more than it shows
+            break
+        areas = new
+    size = {}
+    for n, a in areas.items():
+        s = size.setdefault(a, [0, 0])
+        s[0] += 1
+        s[1] += lines.get(n, 0)
+    keep = sorted(size, key=lambda a: -size[a][1])
+    if len(keep) > 12:
+        other = set(keep[11:])
+        for n, a in list(areas.items()):
+            if a in other:
+                areas[n] = "(other)"
+        size["(other)"] = [sum(size[a][0] for a in other), sum(size[a][1] for a in other)]
+        for a in other:
+            size.pop(a)
+    cnt = {}
+    for a, bs in edges.items():
+        for b in bs:
+            if a in areas and b in areas and areas[a] != areas[b]:
+                k = (areas[a], areas[b])
+                cnt[k] = cnt.get(k, 0) + 1
+    top = sorted(cnt.items(), key=lambda x: -x[1])
+    return {"areas": [{"area": a, "files": size[a][0], "lines": size[a][1]} for a in sorted(size, key=lambda a: -size[a][1])],
+            "edges": [{"from": a, "to": b, "imports": n} for (a, b), n in top[:40]], "edges_total": len(top),
+            "of": areas}
+
+
+def run_jscpd(app, stack, outdir, paths=None):
+    fmt = "python" if stack == "python" else "typescript,tsx,javascript,jsx"
+    ign = ["**/node_modules/**", "**/migrations/**", "**/tests/**", "**/test/**", "**/__tests__/**", "**/e2e/**",
+           "**/fixtures/**", "**/test_*.py", "**/*_test.py", "**/test.py", "**/tests.py", "**/conftest.py",
+           "**/*.test.*", "**/*.spec.*", "examples/**", "docs/**", "docker/**", "**/generated/**", "**/__generated__/**",
+           "**/*.generated.*", "**/*.d.ts", "**/*.min.js", "**/dist/**", "**/build/**", "**/.venv/**", "**/venv/**",
+           "**/vendor/**", "**/.next/**", "**/.studio/**"]
+    od = outdir / "jscpd"
+    shutil.rmtree(od, ignore_errors=True)
+    where = " ".join(q(p) for p in paths) if paths else "."
+    cmd = npx_cmd("jscpd", f"{where} -f {fmt} -i {q(','.join(ign))} -r json -o {q(od)} -s --no-tips")
+    if not cmd:
+        return None, "npx is missing (Node is needed for jscpd)"
+    code, out = sh(cmd, app, timeout=900)
+    rep = od / "jscpd-report.json"
+    if not rep.exists():
+        return None, f"jscpd gave no report (exit {code}): " + out.strip()[-200:]
+    tot = (json.loads(rep.read_text()).get("statistics") or {}).get("total") or {}
+    return {"percentage": tot.get("percentage", 0), "clones": tot.get("clones", 0),
+            "duplicated_lines": tot.get("duplicatedLines", 0), "lines": tot.get("lines", 0),
+            "sources": tot.get("sources", 0)}, None
+
+
+def arch_compute(root, base, cfg):
+    """Everything the 4 new rows and `overhaul arch` need, from the baseline clone. Saved in arch.json."""
+    clone = Path(base["clone"])
+    app = clone / base["dir"] if base.get("dir") else clone
+    stack = arch_stack(cfg, app)
+    d = ov_dir(root)
+    tmp = d / "arch-tmp"
+    tmp.mkdir(exist_ok=True)
+    A = {"key": {"head": base["head"], "dir": base.get("dir", ""), "v": ARCH_VERSION},
+         "at": dt.datetime.now().isoformat(timespec="seconds"), "stack": stack, "errors": {}, "pins": {}}
+    if not stack:
+        A["errors"]["all"] = "no Python or JS/TS app found, so the architecture is not measured"
+        return A
+    files = [f for f in code_files(app) if app_file(f, stack)]
+    if stack == "python":
+        pbase, pkgs = py_packages(app)
+        if pkgs:  # app code is the importable packages, not scripts, profiling data or benchmarks next to them
+            rel = pbase.relative_to(app)
+            roots = tuple(str(rel / p) + "/" if str(rel) != "." else p + "/" for p in pkgs)
+            files = [f for f in files if f.startswith(roots)]
+    lines = {f: line_count(app / f) for f in files}
+    A["app_files"], A["app_lines"] = len(files), sum(lines.values())
+    t0 = time.time()
+    area_of_file = {}
+    # complexity
+    funcs, err = run_lizard(app, files, tmp) if files else ([], None)
+    if err:
+        A["errors"]["complexity"] = err
+    maxc, spans = {}, {}
+    for f, s, e, c in funcs or []:
+        maxc[f] = max(maxc.get(f, 0), c)
+        if c > CPLX_LIMIT:
+            spans.setdefault(f, set()).update(range(s, e + 1))
+    if funcs is not None:
+        A["pins"]["lizard"] = PINS["lizard"]
+        over = sorted((x for x in funcs if x[3] > CPLX_LIMIT), key=lambda x: -x[3])
+        A["complexity"] = {"functions": len(funcs), "over_limit": len(over), "lines_in_complex": sum(map(len, spans.values())),
+                           "max": max((x[3] for x in funcs), default=0),
+                           "worst": [{"file": f, "start": s, "end": e, "ccn": c} for f, s, e, c in over[:10]]}
+    # churn, hotspots, do-not-refactor, coupling
+    commits, sets, err = git_churn(app)
+    if err:
+        A["errors"]["churn"] = "git log failed: " + err
+    if commits is not None:
+        fs = set(files)
+        com = {f: commits.get(f, 0) for f in files}
+        A["churn"] = {"commits_12m": len(sets), "changes": sum(com.values()),
+                      "shallow": (clone / ".git" / "shallow").exists()}
+        if funcs is not None:
+            hot = sorted(((com[f] * maxc.get(f, 0), f) for f in files if com[f] and maxc.get(f)), reverse=True)
+            A["hotspots"] = [{"file": f, "commits": com[f], "max_ccn": maxc[f], "lines": lines[f], "score": s}
+                             for s, f in hot[:10]]
+            A["hotspot_row"] = {"changes": sum(com.values()),
+                                "risky": sum(com[f] for f in files if maxc.get(f, 0) > CPLX_LIMIT),
+                                "risky_files": sum(1 for f in files if maxc.get(f, 0) > CPLX_LIMIT and com[f])}
+            A["do_not_refactor"] = sorted(({"file": f, "max_ccn": maxc[f], "commits": com[f]} for f in files
+                                           if maxc.get(f, 0) > CPLX_LIMIT and com[f] <= 2), key=lambda x: -x["max_ccn"])
+        pair = {}
+        for s in sets:
+            cs = sorted(x for x in s if x in fs)
+            if len(cs) > CHANGESET_MAX:
+                continue
+            for i in range(len(cs)):
+                for j in range(i + 1, len(cs)):
+                    pair[(cs[i], cs[j])] = pair.get((cs[i], cs[j]), 0) + 1
+        A["_pairs"] = pair
+    # import graph and cycles
+    py_files = {}
+    if stack == "python":
+        g, err = py_graph(app)
+        if err:
+            A["errors"]["graph"] = err
+        else:
+            A["pins"]["grimp"] = PINS["grimp"]
+            py_files = g["files"]
+            mods = {m for m, f in py_files.items() if app_file(f, stack)}
+            all_e, mod_e = {}, {}
+            for a_, b_, ml, n in g["edges"]:
+                all_e.setdefault(a_, set()).add(b_)
+                if ml:
+                    mod_e.setdefault(a_, set()).add(b_)
+            c_mod, c_all = scc(mods, mod_e), scc(mods, all_e)
+            A["cycles"] = {"nodes": len(mods), "files": sum(map(len, c_mod)), "components": c_mod[:8],
+                           "files_with_function_imports": sum(map(len, c_all)), "components_with_function_imports": c_all[:8],
+                           "unit": "modules", "tool": f"grimp {PINS['grimp']}, TYPE_CHECKING imports dropped"}
+            mlines = {m: lines.get(py_files[m], 0) for m in mods}
+            depth0 = 2
+            mm = module_map(mods, all_e, mlines, stack, depth0)
+            A["map"] = {k: v for k, v in mm.items() if k != "of"}
+            area_of_file = {py_files[m]: a for m, a in mm["of"].items()}
+            # orphans for the Code bloat row
+            importers = {}
+            for a_, b_, ml, n in g["edges"]:
+                importers.setdefault(b_, set()).add(a_)
+            txt_files = git("ls-files '*.py' '*.toml' '*.cfg' '*.ini' '*.txt' '*.html' '*.yml' '*.yaml'", app,
+                            check=False).splitlines()
+            blob = "\n".join((app / f).read_text(errors="replace") for f in txt_files if (app / f).is_file())
+            library = cfg.get("profile") == "library"
+            orph = []
+            for m in sorted(mods):
+                f = py_files[m]
+                if (importers.get(m) or f.endswith("__init__.py") or PY_ENTRY_RE.search(m)
+                        or m in g["packages"]):
+                    continue
+                if library and not any(x.startswith("_") for x in m.split(".")):
+                    continue
+                if re.search(r"['\"]" + re.escape(m) + r"(\.|['\"])", blob) or re.search(re.escape(m) + r":", blob):
+                    continue
+                if lines.get(f, 0):
+                    orph.append({"module": m, "file": f, "lines": lines.get(f, 0)})
+            A["orphans"] = orph
+    else:
+        edges = js_graph(app, files)
+        comps = scc(set(files), edges)
+        A["cycles"] = {"nodes": len(files), "files": sum(map(len, comps)), "components": comps[:8], "unit": "files",
+                       "tool": "studio.py import scan (relative imports and tsconfig paths, type-only imports dropped)"}
+        mm = module_map(files, edges, lines, stack, 1)
+        A["map"] = {k: v for k, v in mm.items() if k != "of"}
+        area_of_file = mm["of"]
+    # change coupling across areas
+    if "_pairs" in A:
+        com = {f: commits.get(f, 0) for f in files}
+        cp = []
+        for (x, y), n in A.pop("_pairs").items():
+            deg = n / ((com[x] + com[y]) / 2) if com[x] + com[y] else 0
+            ax, ay = area_of_file.get(x), area_of_file.get(y)
+            cross = (ax != ay) if (ax and ay) else (Path(x).parts[:1] != Path(y).parts[:1])
+            if n >= COUPLING_MIN and deg >= COUPLING_DEGREE and cross:
+                cp.append({"a": x, "b": y, "shared": n, "degree": round(deg, 2)})
+        A["coupling"] = sorted(cp, key=lambda c: (-c["shared"], -c["degree"]))[:15]
+    # duplication
+    dup_paths = None
+    if stack == "python":
+        pbase, pkgs = py_packages(app)
+        dup_paths = [str((pbase / p).relative_to(app)) for p in pkgs] or None
+    dup, err = run_jscpd(app, stack, tmp, dup_paths)
+    if err:
+        A["errors"]["duplication"] = err
+    else:
+        A["duplication"] = dup
+        A["pins"]["jscpd"] = PINS["jscpd"]
+    A["seconds"] = round(time.time() - t0, 1)
+    return A
+
+
+def arch_data(root, base, cfg, refresh=False):
+    """arch.json for this baseline HEAD and app folder, computed once and reused by measure and arch."""
+    p = ov_dir(root) / "arch.json"
+    key = {"head": base["head"], "dir": base.get("dir", ""), "v": ARCH_VERSION}
+    if p.exists() and not refresh:
+        try:
+            old = json.loads(p.read_text())
+            if old.get("key") == key:
+                old["_cached"] = True
+                return old
+        except json.JSONDecodeError:
+            pass
+    A = arch_compute(root, base, cfg)
+    p.write_text(json.dumps(A, indent=2) + "\n")
+    return A
+
+
+def arch_rows(A):
+    """(key, value, detail, source) or (key, None, reason, source) for complexity, hotspots, cycles, duplication."""
+    out = []
+    size = f"{A.get('app_lines', 0):,} code lines in {A.get('app_files', 0)} app files"
+    err = A.get("errors", {})
+    c = A.get("complexity")
+    src = f"lizard {PINS['lizard']} (uvx), app code only"
+    if c is not None and A.get("app_lines"):
+        v = round(c["lines_in_complex"] / A["app_lines"], 3)
+        w = c["worst"][0] if c["worst"] else None
+        out.append(("complexity", v, f"{c['lines_in_complex']:,} lines in {c['over_limit']} functions over {CPLX_LIMIT}, "
+                    f"max {c['max']}" + (f" ({w['file']}:{w['start']})" if w else "") + f". Size {size}", src))
+    else:
+        out.append(("complexity", None, err.get("complexity") or err.get("all") or "no app code", src))
+    h = A.get("hotspot_row")
+    src = "git log --since=12.months --no-merges --numstat, lizard"
+    if h is not None:
+        v = round(h["risky"] / h["changes"], 3) if h["changes"] else 0
+        small = A.get("app_files", 0) < 30
+        out.append(("hotspots", v, f"{h['risky']} of {h['changes']} file changes in 12 months landed in "
+                    f"{h['risky_files']} files with a function over {CPLX_LIMIT}"
+                    + (f". Small package ({A.get('app_files')} app files), so read the count, not only the share" if small else "")
+                    + (". Shallow clone, so history may be cut short" if A.get("churn", {}).get("shallow") else "")
+                    + f". Size {size}", src))
+    else:
+        out.append(("hotspots", None, err.get("churn") or err.get("complexity") or err.get("all") or "not measured", src))
+    cy = A.get("cycles")
+    if cy is not None and cy.get("nodes"):
+        v = round(cy["files"] / cy["nodes"], 3)
+        extra = ""
+        if "files_with_function_imports" in cy:
+            extra = (f". With function-level imports: {cy['files_with_function_imports']} "
+                     f"({cy['files_with_function_imports'] / cy['nodes']:.2f})")
+        out.append(("cycles", v, f"{cy['files']} of {cy['nodes']} app {cy['unit']} in an import cycle"
+                    + (" (module-level imports)" if A["stack"] == "python" else " (runtime imports)") + extra
+                    + f". Size {size}", cy["tool"]))
+    else:
+        out.append(("cycles", None, err.get("graph") or err.get("all") or "no app code",
+                    "grimp" if A.get("stack") == "python" else "studio.py import scan"))
+    du = A.get("duplication")
+    src = f"jscpd {PINS['jscpd']} (npx), app code only"
+    if du is not None:
+        out.append(("duplication", round(du["percentage"] / 100, 3), f"{du['duplicated_lines']:,} of {du['lines']:,} lines "
+                    f"in {du['clones']} clones. Size {size}", src))
+    else:
+        out.append(("duplication", None, err.get("duplication") or err.get("all") or "not measured", src))
+    return out
+
+
+def short(p, n):
+    return p if len(p) <= n else "..." + p[-(n - 3):]
+
+
+def print_arch(A, name):
+    print(f"Architecture of {name} at {A['key']['head'][:7]}: {A.get('stack') or 'no stack'}, "
+          f"{A.get('app_files', 0)} app files, {A.get('app_lines', 0):,} code lines"
+          + ("  (cached in arch.json)" if A.get("_cached") else f"  ({A.get('seconds', 0)}s)"))
+    for k, v in A.get("errors", {}).items():
+        print(f"  not measured  {k}: {v}")
+    mp = A.get("map")
+    if mp:
+        print(f"\nModule map ({len(mp['areas'])} areas, top {len(mp['edges'])} of {mp['edges_total']} area edges)")
+        for x in mp["areas"]:
+            print(f"  {x['area'][:44]:<44} {x['files']:>5} files {x['lines']:>8,} lines")
+        for e in mp["edges"][:40]:
+            print(f"  {e['from'][:34]:<34} -> {e['to'][:34]:<34} {e['imports']:>4}")
+    if A.get("hotspots") is not None:
+        print("\nHotspots, top 10 (commits in 12 months x max function complexity)")
+        print(f"  {'file':<58} {'commits':>7} {'max':>4} {'lines':>6} {'score':>6}")
+        for h in A["hotspots"]:
+            print(f"  {short(h['file'], 58):<58} {h['commits']:>7} {h['max_ccn']:>4} {h['lines']:>6} {h['score']:>6}")
+    if A.get("do_not_refactor") is not None:
+        dn = A["do_not_refactor"]
+        print(f"\nDo not refactor ({len(dn)} files with a function over {CPLX_LIMIT} and 2 or fewer commits in 12 months)")
+        for x in dn[:10]:
+            print(f"  {short(x['file'], 58):<58} max {x['max_ccn']:>3}, {x['commits']} commits")
+    if A.get("coupling") is not None:
+        cp = A["coupling"]
+        print(f"\nChange coupling ({len(cp)} pairs across areas, {COUPLING_MIN} or more shared commits, "
+              f"degree {COUPLING_DEGREE} or more)")
+        for c in cp[:10]:
+            print(f"  {short(c['a'], 40)} <-> {short(c['b'], 40)}  {c['shared']} shared, degree {c['degree']}")
+    cy = A.get("cycles")
+    if cy:
+        print(f"\nCycles: {cy['files']} of {cy['nodes']} app {cy['unit']} in an import cycle"
+              + (" (module-level imports)" if A["stack"] == "python" else "")
+              + (f". With function-level imports: {cy['files_with_function_imports']}" if "files_with_function_imports" in cy else ""))
+        for label, comps in (("", cy["components"]), ("with function-level imports, ",
+                                                       cy.get("components_with_function_imports") or [])):
+            for i, c in enumerate(comps[:5], 1):
+                print(f"  {label}component {i} ({len(c)}): " + ", ".join(c[:6]) + (" ..." if len(c) > 6 else ""))
+    print("\nNext: read each top 10 hotspot, drop false positives with a reason, then write 3 to 7 observations "
+          "under arch.observations in notes.json (file, evidence, symptom), or arch.structure_fine with the reason.")
+
+
+def cmd_ov_arch(a, root):
+    d = ov_dir(root)
+    bp = d / "baseline.json"
+    if not bp.exists():
+        sys.exit("no baseline. Run `studio.py overhaul baseline` first. arch reads the baseline clone, never the project.")
+    base = json.loads(bp.read_text())
+    if not Path(base["clone"]).exists():
+        sys.exit(f"the baseline clone {base['clone']} is gone. Run `overhaul baseline` again.")
+    A = arch_data(root, base, base["config"], refresh=a.refresh)
+    print_arch(A, root.name)
+    print(f"\nsaved {OV_DIR}/arch.json. The project itself was not touched.")
+
+
+# ---------- overhaul: Python rows ----------
+
+def py_direct_names(app, pp):
+    names = set()
+    for dep in pp["deps"]:
+        m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._\-]*)", dep)
+        if m and m.group(1).lower() != "python":
+            names.add(re.sub(r"[-_.]+", "-", m.group(1).lower()))
+    for r in list(app.glob("requirements*.txt")) + list(app.glob("requirements/*.txt")):
+        for l in r.read_text(errors="replace").splitlines():
+            m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._\-]*)", l)
+            if m and not l.strip().startswith(("-", "#")):
+                names.add(re.sub(r"[-_.]+", "-", m.group(1).lower()))
+    return names
+
+
+def osv_severity(ids):
+    """{id: severity} from the OSV API (database_specific.severity), looked up in parallel."""
+    def one(i):
+        try:
+            with urllib.request.urlopen(f"https://api.osv.dev/v1/vulns/{i}", timeout=15) as r:
+                o = json.loads(r.read().decode())
+            return i, ((o.get("database_specific") or {}).get("severity") or "").upper() or None
+        except Exception:
+            return i, None
+    with ThreadPoolExecutor(8) as ex:
+        return dict(ex.map(one, sorted(ids)))
+
+
+def py_deps_row(app, cfg):
+    """(value, detail, source) or (None, reason, source): majors behind + 3 x high or critical + 3 if Python is past EOL."""
+    pp = read_pyproject(app)
+    uv = ensure_uv(quiet=True)
+    if not uv:
+        return None, "uv is missing and could not be installed", "uv"
+    direct = py_direct_names(app, pp)
+    behind, how = None, ""
+    if (app / "uv.lock").exists():
+        code, out = sh(f"{q(uv)} tree --frozen --outdated --depth 1", app, timeout=300)
+        if not code:
+            rows = re.findall(r"── (\S+) v(\S+)(?: \((?:extra|group): [^)]+\))? \(latest: v(\S+)\)", out)
+            behind = sorted({n for n, cur, lat in rows if lat.split(".")[0].isdigit() and cur.split(".")[0].isdigit()
+                             and int(lat.split(".")[0]) > int(cur.split(".")[0])})
+            how = "uv tree --frozen --outdated --depth 1"
+    elif (app / ".venv").exists():
+        code, out = sh(f"{q(uv)} pip list --python .venv --outdated --format json", app, timeout=300)
+        data = parse_json_tail(out)
+        if isinstance(data, list):
+            def mj(v):
+                m = re.match(r"(\d+)", str(v))
+                return int(m.group(1)) if m else None
+            behind = sorted(x["name"] for x in data if re.sub(r"[-_.]+", "-", x["name"].lower()) in direct
+                            and mj(x.get("latest_version")) is not None and mj(x.get("version")) is not None
+                            and mj(x["latest_version"]) > mj(x["version"]))
+            how = "uv pip list --outdated (direct deps)"
+    if behind is None:
+        return None, "no uv.lock and no .venv from the baseline install, so outdated deps can't be read", "uv tree / uv pip list"
+    # vulnerabilities, runtime deps only
+    vulns, vhow = None, ""
+    if (app / "uv.lock").exists() and (app / "pyproject.toml").exists():
+        code, out = sh(f"{q(uv)} audit --frozen --no-default-groups --output-format json "
+                       "--preview-features audit-command,json-output", app, timeout=300)
+        data = parse_json_tail(out)
+        if isinstance(data, dict) and "vulnerabilities" in data:
+            vulns = {((v.get("dependency") or {}).get("name") if isinstance(v.get("dependency"), dict)
+                      else str(v.get("dependency")), v["id"]) for v in data["vulnerabilities"]}
+            vhow = "uv audit (preview schema)"
+    else:
+        req = app / "requirements.txt"
+        if req.exists():
+            body = [l for l in req.read_text(errors="replace").splitlines() if l.strip() and not l.strip().startswith(("#", "-"))]
+            pinned = body and all("==" in l for l in body)
+            cmd = uvx_cmd("pip-audit", "-r requirements.txt -f json --progress-spinner off "
+                          f"--cache-dir {q(TOOLS_DIR / 'pip-audit-cache')}" + (" --no-deps --disable-pip" if pinned else ""))
+            code, out = sh(cmd, app, timeout=600) if cmd else (1, "")
+            data = parse_json_tail(out)
+            if isinstance(data, dict) and "dependencies" in data:
+                vulns = {(dep["name"], v["id"]) for dep in data["dependencies"] for v in dep.get("vulns", [])}
+                vhow = f"pip-audit {PINS['pip-audit']} -r requirements.txt"
+    hc = None
+    if vulns is not None:
+        sev = osv_severity({i for _, i in vulns}) if vulns else {}
+        hc = sum(1 for _, i in vulns if sev.get(i) in ("HIGH", "CRITICAL"))
+    # Python past end of life
+    m = re.search(r">=?\s*(3\.\d+)", pp.get("requires_python") or "")
+    low = m.group(1) if m else None
+    eol = PY_EOL.get(low) if low else None
+    past = bool(low and ((eol and dt.date.today().strftime("%Y-%m") > eol) or (not eol and int(low.split(".")[1]) < 8)))
+    val = len(behind) + 3 * (hc or 0) + (3 if past else 0)
+    detail = (f"{len(behind)} majors behind" + (f" ({', '.join(behind[:4])})" if behind else "") + ", "
+              + (f"{hc} high or critical vulnerabilities in {len(vulns)} advisories" if hc is not None else "audit not read")
+              + ", " + (f"requires-python {low}" + (f" past end of life ({eol}), +3" if past else "") if low
+                        else "no requires-python"))
+    return val, detail, ", ".join(x for x in (how, vhow, "OSV API" if vulns else "") if x) + ("" if hc is not None else " (audit partial)")
+
+
+def py_deptry(app, pkgs):
+    """Unused deps by name (deptry DEP002), detail only. Returns (names, None) or (None, reason)."""
+    uv = ensure_uv(quiet=True)
+    out = TOOLS_DIR / "deptry-out.json"
+    kfp = " ".join(f"--known-first-party {p}" for p in pkgs)
+    if (app / "uv.lock").exists():
+        cmd = f"{q(uv)} run --frozen --with deptry=={PINS['deptry']} deptry . {kfp} -o {q(out)}"
+    elif (app / ".venv").exists():
+        cmd = (f"{q(uv)} pip install --python .venv -q deptry=={PINS['deptry']} && .venv/bin/deptry . {kfp} -o {q(out)}")
+    else:
+        return None, "no env from the baseline install"
+    if out.exists():
+        out.unlink()
+    sh(cmd, app, timeout=600)
+    try:
+        data = json.loads(out.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None, "deptry gave no report"
+    return sorted({x.get("module") for x in data if (x.get("error") or {}).get("code") == "DEP002"}), None
 
 
 def cmd_ov_baseline(a, root):
@@ -2306,7 +3409,7 @@ def cmd_ov_measure(a, root):
     for f in codes:
         if re.search(r"(test|spec)", f, re.I):
             for i, l in enumerate((clone / f).read_text(errors="replace").splitlines(), 1):
-                if FOCUS_RE.search(l):
+                if FOCUS_RE.search(l) or (f.endswith(".py") and PY_FOCUS_RE.search(l)):
                     focus.append(f"{f}:{i}")
     tstat = st.get("test", "not found")
     forced = "F" if (not tcmd or str(tstat).startswith("failed")) else None
@@ -2336,17 +3439,25 @@ def cmd_ov_measure(a, root):
                 forced=None if has_test else "F")
 
     # types and lint
-    ign = sum(1 for f in codes for l in (clone / f).read_text(errors="replace").splitlines() if IGNORE_RE.search(l))
-    per_k = round(ign * 1000 / code_lines, 2)
+    ign = blanket = 0
+    for f in codes:
+        for l in (clone / f).read_text(errors="replace").splitlines():
+            if IGNORE_RE.search(l):
+                ign += 1
+                if BLANKET_RE.search(l):
+                    blanket += 1
+    weighted = ign + 2 * blanket  # a blanket ignore counts 3
+    per_k = round(weighted * 1000 / code_lines, 2)
+    ign_txt = f"{ign} ignore comments" + (f" ({blanket} blanket, counted 3 each)" if blanket else "")
     cst, lst = st.get("check", "not found"), st.get("lint", "not found")
     failing = str(cst).startswith("failed") or str(lst).startswith("failed")
     if no_adapter:
         pass
     elif cst == "not found" and lst == "not found":
-        row("types", per_k, f"no typecheck or lint command, {ign} ignore comments. No check at all is D at best",
+        row("types", per_k, f"no typecheck or lint command, {ign_txt}. No check at all is D at best",
             "grep for ignore comments (partial)", forced="D")
     else:
-        row("types", per_k, f"check {cst}, lint {lst}, {ign} ignore comments", "check and lint commands, grep",
+        row("types", per_k, f"check {cst}, lint {lst}, {ign_txt}", "check and lint commands, grep",
             forced="F" if failing else None)
 
     # dependencies (npm only)
@@ -2375,9 +3486,15 @@ def cmd_ov_measure(a, root):
             row("deps", val, f"{len(behind)} majors behind" + (f" ({', '.join(behind[:4])})" if behind else "") + ", "
                 + (f"{hc} high or critical vulnerabilities" if hc is not None else "audit not read"),
                 "npm outdated --json, npm audit --json" + ("" if hc is not None else " (audit partial)"))
+    elif cfg.get("adapter") == "python":
+        val, detail, src = py_deps_row(app, cfg)
+        if val is None:
+            not_measured("deps", src, detail)
+        else:
+            row("deps", val, detail, src)
     else:
         not_measured("deps", f"{cfg.get('package_manager') or '<pm>'} outdated and audit",
-                     "only npm is measured so far")
+                     "only npm and Python are measured so far")
 
     # security
     gl = shutil.which("gitleaks")
@@ -2399,7 +3516,7 @@ def cmd_ov_measure(a, root):
     if (app / "package.json").exists():
         app_codes = [f for f in code_files(app)]
         app_lines = sum(line_count(app / f) for f in app_codes) or 1
-        code, out = sh("npx --yes knip --reporter json --no-exit-code", app, timeout=600)
+        code, out = sh(npx_cmd("knip", "--reporter json --no-exit-code") or "npx --yes knip --reporter json --no-exit-code", app, timeout=600)
         m = re.search(r"\{.*\}\s*$", out, re.S)
         try:
             kn = json.loads(m.group(0)) if m else None
@@ -2420,15 +3537,32 @@ def cmd_ov_measure(a, root):
                 + f"), {uexp} unused exports, "
                 f"{len(udeps)} unused deps" + (f" ({', '.join(udeps[:3])})" if udeps else ""), "npx --yes knip")
             extra["unused_files"], extra["unused_deps"] = files, udeps
-    else:
-        not_measured("code", "npx --yes knip --reporter json", "no package.json in the app folder")
-    churn = {}
-    for l in git("log -n 500 --name-only --format=", clone, check=False).splitlines():
-        if l.strip():
-            churn[l.strip()] = churn.get(l.strip(), 0) + 1
-    hot = sorted(((churn.get(f, 0) * line_count(clone / f), f, churn.get(f, 0), line_count(clone / f)) for f in codes),
-                 reverse=True)[:5]
-    extra["hotspots"] = [{"file": f, "commits": c, "lines": n} for s, f, c, n in hot if s]
+    # architecture rows (computed once per HEAD, shared with `overhaul arch`)
+    A = arch_data(root, base, cfg, refresh=a.refresh)
+    if not (app / "package.json").exists():
+        if A.get("stack") == "python" and "orphans" in A:
+            orph = A["orphans"]
+            dead = sum(o["lines"] for o in orph)
+            unused, why = py_deptry(app, py_packages(app)[1])
+            row("code", round(dead / (A.get("app_lines") or 1), 2),
+                f"partial (heuristic): {len(orph)} modules nobody imports ({dead} lines of {A.get('app_lines', 0)}), "
+                "entry points, INSTALLED_APPS, string-loaded modules, __init__, management commands"
+                + (" and the public API" if cfg.get("profile") == "library" else "") + " excluded"
+                + (f". {len(orph)} candidates: {', '.join(o['module'] for o in orph[:3])}" if orph else "")
+                + (f". deptry unused deps: {', '.join(unused[:5]) or 'none'}" if unused is not None else f". deptry not run ({why})"),
+                f"grimp {PINS['grimp']} in-degree, string search, deptry {PINS['deptry']}")
+            extra["unused_files"] = [o["file"] for o in orph]
+            extra["unused_deps"] = unused or []
+        elif A.get("stack") == "python":
+            not_measured("code", "grimp orphan modules", A.get("errors", {}).get("graph", "no import graph"))
+        else:
+            not_measured("code", "npx --yes knip --reporter json", "no package.json in the app folder")
+    for key, val, detail, src in arch_rows(A):
+        if val is None:
+            not_measured(key, src, detail)
+        else:
+            row(key, val, detail, src)
+    extra["hotspots"] = A.get("hotspots") or []
     extra["big_files"] = sorted(f for f in codes if line_count(clone / f) > 500)
 
     # docs bloat
@@ -2545,11 +3679,51 @@ def notes_problems(root, notes, final):
                     out.append(f"direction {x.get('name')}: no {k}")
         if notes.get("recommended") not in names:
             out.append("recommended must name one of the directions")
+        out += arch_notes_problems(root, notes)
         red = notes.get("_baseline_red")
         if red:
             for x in dirs:
                 if "revive" not in x.get("targets", []):
                     out.append(f"direction {x.get('name')}: the baseline is red, so it must include revive")
+    return out
+
+
+ARCH_SYMPTOMS = ["shallow module", "logic leaking across areas", "god file", "cycle between areas",
+                 "logic in views or signals", "import-time side effects"]
+
+
+def arch_notes_problems(root, notes):
+    """arch.observations: 3 to 7 items with file, evidence and symptom, or arch.structure_fine with the reason."""
+    out = []
+    ar = notes.get("arch")
+    if not isinstance(ar, dict):
+        return ["no arch. Run `overhaul arch`, read the top hotspots, then write 3 to 7 arch.observations "
+                "(file, evidence, symptom), or arch.structure_fine with the reason (step 4b)"]
+    obs = ar.get("observations") or []
+    fine = ar.get("structure_fine")
+    if not obs:
+        if not (isinstance(fine, str) and len(fine.split()) >= 3):
+            out.append("arch: no observations. Write 3 to 7, or set arch.structure_fine to the reason "
+                       "(at least 3 words) when the structure is fine")
+        return out
+    if not isinstance(obs, list) or not 3 <= len(obs) <= 7:
+        out.append(f"arch: {len(obs) if isinstance(obs, list) else 'bad'} observations. Write 3 to 7")
+        return out
+    base_dir = ""
+    bp = root / OV_DIR / "baseline.json"
+    if bp.exists():
+        base_dir = json.loads(bp.read_text()).get("dir") or ""
+    for i, o in enumerate(obs, 1):
+        if not isinstance(o, dict):
+            out.append(f"arch observation {i} is not an object with file, evidence and symptom")
+            continue
+        for k in ("file", "evidence", "symptom"):
+            if not str(o.get(k) or "").strip():
+                out.append(f"arch observation {i}: no {k}")
+        f = str(o.get("file") or "").split(":")[0].strip()
+        if f and not any((root / x).exists() or git(f"cat-file -e HEAD:{x}", root, check=False) == ""
+                         for x in (f, str(Path(base_dir) / f) if base_dir else f)):
+            out.append(f"arch observation {i}: file '{f}' is not in the repo")
     return out
 
 
@@ -2569,8 +3743,11 @@ def cmd_ov_notes(a, root):
         for x in probs:
             print(" - " + x)
         sys.exit(1)
+    ar = notes.get("arch") or {}
     print(f"notes check passed: {len(notes.get('goal', []))} goal lines with sources, "
-          f"{len(notes.get('journeys', []))} journeys, {len(notes.get('directions', []))} directions.")
+          f"{len(notes.get('journeys', []))} journeys, {len(notes.get('directions', []))} directions, "
+          + (f"{len(ar.get('observations') or [])} architecture observations." if ar.get("observations")
+             else "structure fine." if ar.get("structure_fine") else "no architecture notes yet."))
 
 
 def cmd_ov_report(a, root):
@@ -2622,10 +3799,30 @@ def cmd_ov_report(a, root):
         L.append(f"  {label:<15} {r.get('grade') or '-':<6} {num:<13} {fmt_num(a_):<5} {fmt_num(f_):<5}{was}")
         L.append(f"  {'':<15} {r['detail']}. Source: {r['source']}")
     ex = m.get("extra", {})
-    if ex.get("hotspots") or ex.get("doc_files"):
+    ap_ = d / "arch.json"
+    A = json.loads(ap_.read_text()) if ap_.exists() else {}
+    ar = notes.get("arch") or {}
+    if A or ar:
+        L += ["", "Architecture" + (f" ({A.get('stack')}, {A.get('app_files', 0)} app files, "
+                                    f"{len(A.get('map', {}).get('areas', []))} areas)" if A else "")]
+        for h in (A.get("hotspots") or ex.get("hotspots") or [])[:5]:
+            L.append(f"  hotspot   {h['file']}  {h['commits']} commits x max complexity {h.get('max_ccn', '?')}")
+        cy = A.get("cycles")
+        if cy:
+            L.append(f"  cycles    {cy['files']} of {cy['nodes']} app {cy['unit']} in a cycle"
+                     + (f", largest {len(cy['components'][0])}: {', '.join(cy['components'][0][:4])}" if cy.get("components") else ""))
+        for c in (A.get("coupling") or [])[:3]:
+            L.append(f"  coupling  {c['a']} <-> {c['b']}  {c['shared']} shared commits")
+        if A.get("do_not_refactor"):
+            L.append(f"  do not refactor  {len(A['do_not_refactor'])} complex, stable files, such as "
+                     + ", ".join(x["file"] for x in A["do_not_refactor"][:3]))
+        for o in ar.get("observations") or []:
+            L.append(f"  observed  {o.get('file')}: {o.get('symptom')}. {o.get('evidence')}"
+                     + (f" [{o['rating']}]" if o.get("rating") else ""))
+        if not ar.get("observations") and ar.get("structure_fine"):
+            L.append(f"  structure fine: {ar['structure_fine']}")
+    if ex.get("doc_files") or ex.get("unused_files"):
         L += ["", "Bloat detail"]
-        for h in ex.get("hotspots", [])[:5]:
-            L.append(f"  hotspot   {h['file']}  {h['commits']} commits x {h['lines']} lines")
         for n_, f in ex.get("doc_files", [])[:5]:
             L.append(f"  doc       {f}  {n_} lines")
         for f in ex.get("unused_files", [])[:5]:
@@ -2782,7 +3979,7 @@ def cmd_ov_slimcheck(a, root):
 
 def cmd_overhaul(a):
     root = find_root(a.root)
-    {"guard": cmd_ov_guard, "baseline": cmd_ov_baseline, "measure": cmd_ov_measure, "notes": cmd_ov_notes,
+    {"guard": cmd_ov_guard, "baseline": cmd_ov_baseline, "measure": cmd_ov_measure, "arch": cmd_ov_arch, "notes": cmd_ov_notes,
      "report": cmd_ov_report, "plancheck": cmd_ov_plancheck, "cleanup": cmd_ov_cleanup,
      "slimcheck": cmd_ov_slimcheck}[a.action](a, root)
 
@@ -2790,6 +3987,8 @@ def cmd_overhaul(a):
 # ---------- main ----------
 
 def main():
+    if sys.argv[1:2] == ["_pyscan"]:  # internal: runs under uv's Python with grimp, see py_graph
+        return py_scan_main(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="sub", required=True)
 
@@ -2954,14 +4153,25 @@ def main():
     p.add_argument("action", choices=["check", "notes"])
     p.add_argument("--version")
 
-    p = add("overhaul", cmd_overhaul, "/overhaul: guard, baseline, measure, notes, report, plancheck, cleanup, slimcheck")
-    p.add_argument("action", choices=["guard", "baseline", "measure", "notes", "report", "plancheck", "cleanup", "slimcheck"])
+    p = add("overhaul", cmd_overhaul, "/overhaul: guard, baseline, measure, arch, notes, report, plancheck, cleanup, slimcheck",
+            )
+    p.description = ("Actions. guard snapshots or checks the read-only guard. baseline clones HEAD and runs detect in the "
+                     "clone. measure grades the scorecard rows in the clone. arch prints the module map, top 10 hotspots, "
+                     "do-not-refactor list, change coupling and cycles, and saves .studio/overhaul/arch.json. notes "
+                     "checks notes.json. report writes the report. plancheck, cleanup and slimcheck check the plan, "
+                     "the cleanup list and a slim PR. Python tools run through a pinned uv in ~/.cache/studio-overhaul "
+                     "(the system uv when one is on PATH), JS tools through a pinned npx.")
+    p.add_argument("action", choices=["guard", "baseline", "measure", "arch", "notes", "report", "plancheck", "cleanup",
+                                      "slimcheck"])
     p.add_argument("what", nargs="?", choices=["snapshot", "check"], help="guard: snapshot before step 1, check after each step")
     p.add_argument("--no-gh", action="store_true", help="guard: don't record GitHub issues, labels and PRs")
     p.add_argument("--timeout", type=int, default=600, help="baseline: seconds per command")
     p.add_argument("--dir", help="baseline: the app folder inside a monorepo, such as web")
     p.add_argument("--clone-dir", help="baseline: where to clone HEAD (default .studio/overhaul/clone)")
-    p.add_argument("--final", action="store_true", help="notes: also require the confirmed goal, journeys and directions")
+    p.add_argument("--refresh", action="store_true", help="measure, arch: compute the architecture data again even "
+                   "when arch.json already matches the baseline HEAD")
+    p.add_argument("--final", action="store_true", help="notes: also require the confirmed goal, journeys, directions "
+                   "and arch.observations (3 to 7 with file, evidence and symptom, or arch.structure_fine with the reason)")
     p.add_argument("--rescore", action="store_true", help="report: a rescore, compared with the last report, no directions")
     p.add_argument("--file", help="cleanup: the list (default .studio/overhaul/cleanup.md)")
     p.add_argument("--run", action="store_true", help="cleanup: run the gh commands")

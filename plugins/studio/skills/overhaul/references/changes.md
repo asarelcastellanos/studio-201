@@ -16,14 +16,34 @@
 | `cut` | Drift: delete the feature, its tests, docs and config in one PR, label `prefactor` | The removed routes or files fail at head and passed at base. The pinned journeys pass at both. The rescore shows lines dropped |
 | `slim-docs` | Merge duplicates into the one right place, delete the rest | `docscheck` fails at base and passes at head, and `slimcheck` passes with the Fact table |
 | `slim-github` | Close stale issues, relabel to 3 labels | `ghcheck` and the GitHub row in the rescore |
-| `version-bump` | One minor version at a time, fix deprecations, repeat | Suite and journeys green after each step |
+| `version-bump` | One minor version at a time, fix deprecations, repeat. Python and Django: also `ruff` `UP` rules or pyupgrade, tests with `-W error::DeprecationWarning` | Suite and journeys green after each step |
 | `parallel-change` | A changed interface: expand, migrate in batches, contract. The contract ticket is blocked by every migrate batch | Same behavior before and after each batch |
 | `branch-by-abstraction` | A replaced library or module: an interface in front, swap behind it, delete the old one | Same behavior, old code deleted |
 | `strangler-fig` | A replaced system: move one journey at a time to the new path | Each moved journey passes on the new path |
 | `fix` | A broken journey or a red baseline | The `/fix` repro fails, then passes |
 | `feature` | A journey the goal names but nobody built | The `/feature` claims |
+| `ratchet` | Freeze known violations and block new ones, before any fix. Python: Import Linter with `ignore_imports`. JS: dependency-cruiser `--ignore-known` (unverified, needs Node 24) | Passes at base with the known list. An injected bad import fails it. A fixed violation leaves the list |
+| `tidy` | A structure-only change: extract, rename, move, inline | Pinned tests pass at base and head. No behavior change |
+| `deepen` | Merge shallow modules when only this repo calls the code. Move every caller in one wave and delete the old code | Pinned tests pass. The target's row drops. The old API has no callers |
+| `type-ratchet` | Strict types one module at a time (mypy per-module strict, TS per folder) | The strict list grows, the ignore count drops, the checker is green |
+| `codemod` | A routine change across many files by script (LibCST, jscodeshift or ts-morph) | The script is in the PR, the suite is green, exceptions are listed |
+
+`deepen` or `parallel-change`. When only this repo calls the code, use `deepen`. When outside callers exist (a library's public API, a published package, other services), use `parallel-change` with a deprecation warning (`warnings.warn`, PEP 702 `@deprecated`, JSDoc `@deprecated`) and remove the old API at the next major version.
 
 Sources: Rails upgrade guide (one version at a time), Fowler (parallel change, branch by abstraction, strangler fig), Pocock (expand and contract).
+
+## Restructure
+
+```
+pin --> ratchet --> tidy or deepen --> finish
+                                       delete old path, shrink the
+                                       ratchet list, rescore
+```
+
+- At most 3 targets per run, picked by the owner. Finish each before the next.
+- Design interfaces only after the pick.
+- Each ticket changes structure only. A behavior change is its own ticket.
+- Files on the do-not-refactor list in `arch.json` are off limits.
 
 ## Cuts
 

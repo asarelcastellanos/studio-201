@@ -26,7 +26,7 @@ Give no suggestion, and answer or act as a plain assistant, when any of these ho
 | `feature` | Adds or changes a capability in a project that already exists |
 | `ui` | Creates, redesigns or audits screens, layout or visual design, with no new behavior |
 | `build` | Starts a new product from an idea, or plans a whole next version (`build v0.2.0`) |
-| `overhaul` | Asks to clean up, slim, revive, re-center or raise the quality of an existing project |
+| `overhaul` | Asks to clean up, slim, revive, re-center, untangle, restructure, improve the architecture or raise the quality of an existing project |
 | `retro` | Asks what went wrong or slow in a past session |
 
 When two fit, pick the one whose proof matches the request: a broken behavior is `fix` even if the fix adds code.

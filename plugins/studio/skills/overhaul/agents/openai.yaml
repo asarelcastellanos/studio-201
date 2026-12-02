@@ -1,5 +1,5 @@
 interface:
   display_name: "Overhaul"
-  short_description: "Find where a project stands against its goal, suggest a direction, then bring it back"
+  short_description: "Grade a project's health, bloat and architecture, suggest a direction, then improve it"
 policy:
   allow_implicit_invocation: false

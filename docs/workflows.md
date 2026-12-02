@@ -9,7 +9,7 @@ Every command states its assumptions and waits for your yes before it acts on th
 | [/fix](#fix) | Fixes a bug from an issue or a description. A repro fails first, then passes | Ready for web. GitHub steps untested |
 | [/feature](#feature) | Adds a capability to an existing project, sized small, medium or large | Ready for web. GitHub steps untested |
 | [/build](#build) | Starts a project from an idea and tracks it to the MVP | Ready for web. Release and GitHub steps untested |
-| [/overhaul](#overhaul) | Grades a project's health and bloat, suggests directions, then runs the plan | Ready for web. GitHub writes untested |
+| [/overhaul](#overhaul) | Grades a project's health, bloat and architecture, suggests directions, then runs the plan | Ready for web. GitHub writes untested |
 | [/ui](#ui) | Creates, redesigns or audits UI, with platform rules and accessibility checks | Ready for web and Apple. Android, Windows and games are untested |
 | [/retro](#retro) | Reviews a session where the agent struggled and proposes fixes | Ready |
 | [/studio](#studio) | Suggests which command fits a request and waits for your yes | Ready |
@@ -83,13 +83,17 @@ The grill keeps v1 to the MVP and walks you through later versions. Stack picks 
 ```
 
 ```
-goal --> baseline --> scorecard --> directions --> you pick --> /build's
-what it   fresh clone   letter and     2 or 3,                    grill, plan
-set out   install,      number per     one recommended            and loop
-to do     build, test   row
+goal --> baseline --> scorecard --> architecture --> directions
+what it   fresh clone   letter and   hotspots,        2 or 3,
+set out   install,      number per   cycles, module   one
+to do     build, test   row          map              recommended
+
+--> you pick --> /build's grill, plan and loop
 ```
 
 Steps up to the directions change nothing in the project. Each grade shows its number next to the letter. A and F are fixed anchors, and B to D are equal steps between them.
+
+The architecture read names 3 to 7 problems with evidence, or says the structure is fine. A `restructure` direction fixes up to 3 hotspots or cycles you pick, behind a ratchet in CI that blocks new ones.
 
 ## /ui
 
