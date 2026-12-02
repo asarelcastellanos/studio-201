@@ -10,6 +10,7 @@ It is early and small. It will grow as new parts are built, and this page lists 
 | --- | --- | --- |
 | [Global rules](#global-rules) | One rules file that Claude Code and Codex both follow, in every repo | Ready |
 | [Studio pane](#studio-pane) | A Claude Code side pane with session info, Claude and Codex usage, and running agents | Ready |
+| [Workflows](#workflows) | Slash commands for fixing bugs, adding features, building and reviving projects, UI and session reviews | Ready for web |
 
 ## Global rules
 
@@ -78,6 +79,22 @@ The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. C
   └ ● Explore                  12s
       Claude · Haiku 5.5 · $0.01
 ```
+
+## Workflows
+
+Slash commands for kinds of work. They ship in the `studio` plugin and run in Claude Code (`/fix`) and Codex (`$fix`).
+
+| Command | What it does |
+| --- | --- |
+| /fix | Fixes a bug. A repro fails first, then passes |
+| /feature | Adds a capability to an existing project |
+| /build | Takes a new project from an idea to the MVP |
+| /overhaul | Grades a project's health and bloat, then runs a plan to revive it |
+| /ui | Creates, redesigns or audits UI |
+| /retro | Reviews a session where the agent struggled |
+| /studio | Suggests which command fits a request |
+
+Install, examples and test status for each command are in [docs/workflows.md](docs/workflows.md).
 
 ## License
 
