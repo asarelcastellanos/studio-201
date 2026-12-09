@@ -715,7 +715,8 @@ def cmd_detect(a):
            "upstream": up,
            "branch": default_branch(root),
            "status": {}, "min_tests": None, "fail_allow": [],
-           "widths": (existing or {}).get("widths")}
+           "widths": (existing or {}).get("widths"),
+           "small_to_main": bool((existing or {}).get("small_to_main", False))}
     took = {}
     if a.run and any(re.match(r"uvx? ", c or "") or " uv " in (c or "") for c in cfg["commands"].values()):
         if not ensure_uv():

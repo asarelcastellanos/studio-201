@@ -85,6 +85,7 @@ Codex note: the `workspace-write` sandbox blocks writes to `.git` and blocks loc
 8. **PR.**
    - Write the body to `.studio/pr/<slug>.md` in the shape in `<shared>/references/pr.md`. A small body holds the proof output. A medium body holds claims with `I said:` and `Proof:` lines.
    - Run `studio.py prcheck --title "<subject>" --body .studio/pr/<slug>.md`. It checks the headings, length, the title (50 characters or fewer), `Fixes #N`, leftover `STUDIO-DEBUG` lines and focused tests, and warns when the diff is over the size guide. Fix until it passes.
+   - When the size is small and the config says `small_to_main: true`, open no PR. Show the owner the commits, the diff stat and the proof output, then ask as one action: "fast-forward <config branch> to fix/<slug> and push it?" After a yes, run `git switch <config branch>`, `git merge --ff-only fix/<slug>`, `git push origin <config branch>` and `git branch -d fix/<slug>`. Then go to step 11 and leave out `--pr`.
    - Push the branch and run `gh pr create --title "<subject>" --body-file .studio/pr/<slug>.md`. Record the number with `studio.py state set pr <n>`.
    - Small fixes stop here. Go to step 10.
 
@@ -122,7 +123,7 @@ Codex note: the `workspace-write` sandbox blocks writes to `.git` and blocks loc
 - **Assumptions:** state every inferred fact that steers the work and wait for a yes before acting on it. Show the source of every looked-up fact.
 - **Proof:** never call the bug fixed without the repro output red at the repro commit and green at head, and the suite output.
 - **Repro first:** no fix code before the repro fails and is committed.
-- **Git:** work on `fix/<slug>` in the owner's checkout. Use worktrees only for bisect and QA. Rebase and push with `--force-with-lease` on this branch only. Never push to the default branch.
+- **Git:** work on `fix/<slug>` in the owner's checkout. Use worktrees only for bisect and QA. Rebase and push with `--force-with-lease` on this branch only. Never push to the default branch, except a small fix after the owner's yes when the config says `small_to_main: true`.
 - **Merge:** ask the owner every time.
 - **Upstream:** when the config says `upstream: true`, draft the PR body and stop. The owner posts it.
 - **Watch:** opening a PR starts no watch. The owner types `/steward` for that.
