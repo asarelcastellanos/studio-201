@@ -46,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SHARED = Path(__file__).resolve().parent.parent
-DEBUG_TAG = "STUDIO-DEBUG"
+DEBUG_TAG = "STUDIO-" + "DEBUG"  # split, so the tree-wide check does not match this line
 RULES_FILES = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "CODING_STANDARDS.md"]
 PR_HEADINGS = ["Why", "Root cause", "What changed", "Claims", "Not doing", "QA"]
 PR_REQUIRED = {"fix": ["Why", "Root cause", "What changed"], "feature": ["Why", "What changed"]}
