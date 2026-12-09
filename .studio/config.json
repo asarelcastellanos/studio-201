@@ -1,0 +1,17 @@
+{
+  "mode": "build",
+  "adapter": "manual",
+  "profile": null,
+  "package_manager": null,
+  "commands": {},
+  "docs": "docs/",
+  "rules": [],
+  "upstream": false,
+  "branch": "main",
+  "status": {},
+  "min_tests": null,
+  "fail_allow": [],
+  "widths": [
+    34
+  ]
+}
