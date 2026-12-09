@@ -663,6 +663,18 @@ export const register: Register = on => {
         {row('Folder', clipLeft(shortPath(cwd), width - 9))}
         {row('Mode', 'none')}
         <Text> </Text>
+        {sectionHeader('commands', 'Commands', commandsOpen, `${COMMANDS.length}${commandsOpen ? '' : ' · click to show'}`)}
+        {commandsOpen && (
+          <Box flexDirection="column">
+            {COMMANDS.map(([name, what]) => (
+              <Text key={`cmd-${name}`}>
+                {name.padEnd(11)}
+                <Text dimColor>{clip(what, width - 11)}</Text>
+              </Text>
+            ))}
+          </Box>
+        )}
+        <Text> </Text>
         {sectionHeader('usage', 'Usage', usageOpen, usageSummary)}
         {usageOpen && (
           <Box flexDirection="column">
@@ -682,18 +694,6 @@ export const register: Register = on => {
             {shown.length === 0 && <Text dimColor>No agents running</Text>}
             {shown.map(agentRow)}
             {flat.length > shown.length && <Text dimColor>  and {flat.length - shown.length} more</Text>}
-          </Box>
-        )}
-        <Text> </Text>
-        {sectionHeader('commands', 'Commands', commandsOpen, `${COMMANDS.length}${commandsOpen ? '' : ' · click to show'}`)}
-        {commandsOpen && (
-          <Box flexDirection="column">
-            {COMMANDS.map(([name, what]) => (
-              <Text key={`cmd-${name}`}>
-                {name.padEnd(11)}
-                <Text dimColor>{clip(what, width - 11)}</Text>
-              </Text>
-            ))}
           </Box>
         )}
       </Box>
