@@ -13,5 +13,6 @@
   "fail_allow": [],
   "widths": [
     34
-  ]
+  ],
+  "small_to_main": true
 }
