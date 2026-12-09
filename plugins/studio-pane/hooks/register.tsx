@@ -7,6 +7,16 @@ const FIVE_H = 5 * 3600000
 const SEVEN_D = 7 * 86400000
 const REFRESH_MS = 5 * 60000
 
+const COMMANDS: [string, string][] = [
+  ['/studio', 'Pick a flow for a task'],
+  ['/fix', 'Repro and fix a bug'],
+  ['/feature', 'Add to an existing app'],
+  ['/ui', 'Design or audit screens'],
+  ['/build', 'Idea to a released MVP'],
+  ['/overhaul', 'Assess and revive code'],
+  ['/retro', 'Review a past session'],
+]
+
 type Window = { used: number; resetsAt?: number }
 type Reading = { at: number; five?: Window; seven?: Window }
 type Price = { input: number; output: number; read: number; write5m: number; write1h: number }
@@ -398,7 +408,7 @@ export const register: Register = on => {
     }
 
     const now = await $.clock.now()
-    const [model, usage, repo, cwd, usageStored, agentsStored, tabStored, agents] = await Promise.all([
+    const [model, usage, repo, cwd, usageStored, agentsStored, tabStored, commandsStored, agents] = await Promise.all([
       $.session.model(),
       $.session.usage(),
       $.session.repo(),
@@ -406,10 +416,12 @@ export const register: Register = on => {
       $.store.get('open.usage'),
       $.store.get('open.agents'),
       $.store.get('usage.tab'),
+      $.store.get('open.commands'),
       $.agent.list().catch(() => [] as any[]),
     ])
     const usageOpen = usageStored !== false
     const agentsOpen = agentsStored !== false
+    const commandsOpen = commandsStored === true
     const tab = tabStored === 'codex' ? 'codex' : 'claude'
 
     const branchRun = await $.process
@@ -670,6 +682,18 @@ export const register: Register = on => {
             {shown.length === 0 && <Text dimColor>No agents running</Text>}
             {shown.map(agentRow)}
             {flat.length > shown.length && <Text dimColor>  and {flat.length - shown.length} more</Text>}
+          </Box>
+        )}
+        <Text> </Text>
+        {sectionHeader('commands', 'Commands', commandsOpen, `${COMMANDS.length}${commandsOpen ? '' : ' · click to show'}`)}
+        {commandsOpen && (
+          <Box flexDirection="column">
+            {COMMANDS.map(([name, what]) => (
+              <Text key={`cmd-${name}`}>
+                {name.padEnd(11)}
+                <Text dimColor>{clip(what, width - 11)}</Text>
+              </Text>
+            ))}
           </Box>
         )}
       </Box>
