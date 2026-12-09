@@ -40,6 +40,11 @@ test('the Commands section starts closed and opens to list every command', async
 
     const header = await ui.find({ type: 'Text', text: /▸ Commands/ })
     expect(header).toBeDefined()
+
+    const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
+    const at = (re: RegExp) => texts.findIndex(t => re.test(t))
+    expect(at(/── Session/)).toBeLessThan(at(/[▸▾] Commands/))
+    expect(at(/[▸▾] Commands/)).toBeLessThan(at(/[▸▾] Usage/))
     expect(await ui.find({ type: 'Text', text: /\/overhaul/ })).toBeUndefined()
 
     await ui.press({ key: 'commands' })
