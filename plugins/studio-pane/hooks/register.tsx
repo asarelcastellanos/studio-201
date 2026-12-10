@@ -381,11 +381,15 @@ const refresh = async ($: any) => {
     const cost = await readClaudeCost($, windowStart).catch(() => claudeData.cost)
     claudeData = { cost, readings }
     codexData = await readCodex($, now).catch(() => codexData)
+    // Draw Claude and Codex now, since agy can take up to 23 seconds to answer or time out.
+    $.ui.invalidate('ui.render')
     const geminiStored = ((await $.store.get('geminiReadings')) as Reading[] | undefined) ?? []
-    geminiData = await readGemini($, now, geminiStored.filter(r => r.at >= now - SEVEN_D - 3600000)).catch(
-      () => ({ readings: geminiData.readings, error: 'agy usage failed' }),
+    const gemini = await readGemini($, now, geminiStored.filter(r => r.at >= now - SEVEN_D - 3600000)).catch(
+      (): GeminiData => ({ readings: geminiData.readings, error: 'agy usage failed' }),
     )
-    if (geminiData.latest) await $.store.set('geminiReadings', geminiData.readings.slice(-2500))
+    // Like Codex, a failed read keeps the last good numbers, shown with their age.
+    geminiData = gemini.latest ? gemini : { ...gemini, latest: geminiData.latest }
+    if (gemini.latest) await $.store.set('geminiReadings', gemini.readings.slice(-2500))
   } finally {
     refreshing = false
     $.ui.invalidate('ui.render')
@@ -557,11 +561,10 @@ export const register: Register = on => {
     const pct = (w?: Window) => (w ? `${Math.round(w.used)}%` : '?')
     const gFive = live(geminiData.latest?.five, now)
     const gSeven = live(geminiData.latest?.seven, now)
-    const num = (w?: Window) => (w ? String(Math.round(w.used)) : '?')
     // "▾ Usage ── " takes 11 columns and fill() keeps 3 for its tail, so the summary gets width - 14.
     const fullSummary = `Claude ${pct(cFive)} · Codex ${pct(xFive)} · Gemini ${pct(gFive)}`
     const usageSummary =
-      fullSummary.length <= width - 14 ? fullSummary : `Cl ${num(cFive)} Cx ${num(xFive)} Ge ${num(gFive)}`
+      fullSummary.length <= width - 14 ? fullSummary : `Cl ${pct(cFive)} Cx ${pct(xFive)} Ge ${pct(gFive)}`
 
     const tabButton = (key: 'claude' | 'codex' | 'gemini', label: string) => (
       <Button
@@ -618,15 +621,20 @@ export const register: Register = on => {
 
     const geminiTab = (
       <Box flexDirection="column">
-        {geminiData.error ? (
-          <Text dimColor>{geminiData.error}. See the README.</Text>
+        {!geminiData.latest ? (
+          <Text dimColor>
+            {geminiData.error ?? 'agy not read yet'}.{' '}
+            {geminiData.error === 'agy not found' ? 'See the README.' : 'Run agy usage to see why.'}
+          </Text>
         ) : (
           <Box flexDirection="column">
             {limitRow('5h', gFive)}
             {paceRow(forecast(geminiData.readings, r => r.five, 3600000, now))}
             {limitRow('7d', gSeven)}
             {paceRow(forecast(geminiData.readings, r => r.seven, 86400000, now))}
-            {geminiData.latest && <Text dimColor>as of {span(now - geminiData.latest.at)} ago</Text>}
+            <Text dimColor>
+              {geminiData.error ? `${geminiData.error}, ` : ''}as of {span(now - geminiData.latest.at)} ago
+            </Text>
           </Box>
         )}
       </Box>

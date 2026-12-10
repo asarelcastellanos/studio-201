@@ -51,7 +51,7 @@ The pane sits beside the chat in Claude Code. It opens on its own in a terminal 
 /plugin install studio-pane@studio-201
 ```
 
-The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. Codex is optional, and the Codex tab fills in once Codex has run on the same machine. Gemini is optional too. The Gemini tab reads `agy usage --json` every 5 minutes, which uses no quota, and shows the Gemini 5-hour and weekly limits. Without `agy` it says "agy not found".
+The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. Codex is optional, and the Codex tab fills in once Codex has run on the same machine. Gemini is optional too. The Gemini tab reads `agy usage --json` every 5 minutes and shows the Gemini 5-hour and weekly limits. `agy` reports 0 tokens for that call. Without `agy` the tab says "agy not found". If a read fails, it keeps the last numbers and says "agy usage failed" with their age.
 
 ### What it shows
 
@@ -64,7 +64,7 @@ The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. C
  Folder   ~/Documents/studio-201
  Mode     none
 
-▾ Usage ── Cl 22 Cx 6 Ge 33 ──────
+▾ Usage ── Cl 22% Cx 6% Ge 33% ───
   [Claude]  Codex   Gemini
  Model Opus 5.5
  5h  ██░░░░░░  22%  resets 2h 10m
