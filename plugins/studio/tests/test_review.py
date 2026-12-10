@@ -17,8 +17,9 @@ from pathlib import Path
 
 STUDIO = Path(__file__).resolve().parent.parent / "shared" / "scripts" / "studio.py"
 
+# The fake claude and codex exit 9 unless stdin holds a brief with the diff, so a reviewer that gets no brief fails.
 FAKE_CLAUDE = """#!/bin/sh
-cat > /dev/null
+case "$(cat)" in *"## Diff"*) ;; *) exit 9 ;; esac
 printf 'issue (blocking): claude found a bug\\nCite:  C1 "thing works"\\nRepro: app.py line 1\\n'
 """
 
@@ -28,8 +29,9 @@ while [ $# -gt 0 ]; do
   if [ "$1" = "-o" ]; then out="$2"; shift; fi
   shift
 done
-cat > /dev/null
+case "$(cat)" in *"## Diff"*) ;; *) exit 9 ;; esac
 printf 'issue (blocking): codex found a bug\\nCite:  C1 "thing works"\\nRepro: app.py line 1\\n' > "$out"
+if [ "$FAKE_CODEX_MODE" = "failafter" ]; then exit 1; fi
 """
 
 # FAKE_AGY_MODE: ok, empty, fail, error, slow, notjson, null, listresp. Records its arguments for the test to read.
@@ -93,10 +95,10 @@ class ReviewSecond(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def review(self, *extra, agy_mode="ok", agy=True, rnd=1, tool="claude", timeout=None):
+    def review(self, *extra, agy_mode="ok", agy=True, rnd=1, tool="claude", timeout=None, codex_mode="ok"):
         if not agy:
             (self.bin / "agy").unlink(missing_ok=True)
-        env = dict(os.environ, FAKE_AGY_MODE=agy_mode, FAKE_AGY_ARGS=str(self.args_file))
+        env = dict(os.environ, FAKE_AGY_MODE=agy_mode, FAKE_AGY_ARGS=str(self.args_file), FAKE_CODEX_MODE=codex_mode)
         # Only the fakes, a python3 link and the system dirs for git and sh, so no real agy, claude or codex.
         env["PATH"] = os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])
         cmd = [sys.executable, "-I", str(STUDIO), "review", "--root", str(self.repo), "--tool", tool,
@@ -121,7 +123,10 @@ class ReviewSecond(unittest.TestCase):
         args = json.loads(self.args_file.read_text())
         self.assertIn("gemini-4-neon-high", args)
         self.assertEqual(args[args.index("--mode") + 1], "plan")
-        self.assertIn("code health", args[args.index("-p") + 1])
+        prompt = args[args.index("-p") + 1]
+        self.assertIn("code health", prompt)
+        self.assertIn("## Diff", prompt)
+        self.assertIn("Do not run shell commands, even read-only ones", prompt)
 
     def test_codex_as_second(self):
         r = self.review("--second", "codex")
@@ -131,7 +136,7 @@ class ReviewSecond(unittest.TestCase):
 
     # C2
     def test_gemini_failures_fall_back(self):
-        cases = {"empty": {}, "fail": {}, "error": {}, "notjson": {}, "null": {}, "listresp": {},
+        cases = {"empty": {}, "fail": {}, "error": {}, "notjson": {}, "null": {},
                  "slow": {"timeout": 1}, "missing": {"agy": False}}
         for n, (mode, kw) in enumerate(cases.items(), start=1):
             with self.subTest(mode=mode):
@@ -151,6 +156,8 @@ class ReviewSecond(unittest.TestCase):
 
     def test_list_response_names_its_reason(self):
         r = self.review("--second", "gemini", agy_mode="listresp")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("blocking findings: 2", r.stdout)
         self.assertIn("gemini reviewer skipped: agy response is not text", r.stdout)
 
     def test_non_utf8_codex_reply_does_not_crash(self):
@@ -160,6 +167,13 @@ class ReviewSecond(unittest.TestCase):
         r = self.review("--second", "codex")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+
+    def test_codex_reply_dropped_when_it_exits_non_zero(self):
+        r = self.review("--second", "codex", codex_mode="failafter")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("codex reviewer skipped: codex exited 1", r.stdout)
+        self.assertNotIn("codex found a bug", r.stdout)
+        self.assertFalse((self.round_dir() / "standards-codex.md").exists())
 
     def test_skip_line_names_main_tool(self):
         r = self.review("--second", "gemini", agy_mode="fail", tool="codex")
