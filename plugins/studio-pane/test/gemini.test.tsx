@@ -44,7 +44,7 @@ const AGY_USAGE = JSON.stringify({
 type Agy = 'ok' | 'missing' | 'fails' | 'garbage' | 'null' | 'nogemini'
 
 // `agy` is read on each call, so a test can change it between refreshes.
-const engine = (on: any, agy: Agy | { mode: Agy }, stored: Record<string, unknown> = {}) => {
+const engine = (on: any, agy: Agy | { mode: Agy }, stored: Record<string, unknown> = {}, claudeUsed = 22) => {
   const mode = () => (typeof agy === 'string' ? agy : agy.mode)
   const clock = mock.clock(on, { now: NOW })
   mock.store(on, stored)
@@ -55,7 +55,7 @@ const engine = (on: any, agy: Agy | { mode: Agy }, stored: Record<string, unknow
   on('session.usage', () => ({
     value: {
       context: { percent: 41 },
-      rateLimits: [{ kind: 'five_hour', percentUsed: 22, resetsAt: new Date(NOW + HOUR).toISOString() }],
+      rateLimits: [{ kind: 'five_hour', percentUsed: claudeUsed, resetsAt: new Date(NOW + HOUR).toISOString() }],
     },
   }))
   on('session.repo', () => ({ value: null }))
@@ -164,5 +164,33 @@ test('C3: a failed refresh keeps the last Gemini numbers and says how old they a
   const all = await texts(ui)
   expect(all.find(t => /^5h /.test(t))).toMatch(/33%/)
   expect(all.some(t => /^agy usage failed, as of 5m ago$/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('C2: the short header keeps all three numbers when they are long', async ($, on) => {
+  engine(on, 'ok', {}, 100)
+  await start($)
+  for (const [columns, want] of [
+    [34, /Cl 100% Cx \? Ge 33% /],
+    [31, /Cl 100 Cx \? Ge 33 /],
+  ] as const) {
+    const ui = await $.ui.mount({ ...pane(columns), surface: 'terminal' })
+    const head = (await texts(ui)).find(t => /[▸▾] Usage/.test(t))!
+    expect(head).toMatch(want)
+    expect(head).not.toMatch(/…/)
+    expect(head.length).toBeLessThanOrEqual(columns)
+    await ui.unmount()
+  }
+})
+
+test('C3: after a restart, a failed read shows the last stored numbers', async ($, on) => {
+  const stored = { at: NOW - 10 * 60000, five: { used: 40, resetsAt: NOW + 2 * HOUR } }
+  engine(on, 'fails', { geminiReadings: [stored] })
+  await start($)
+  const ui = await $.ui.mount({ ...pane(34), surface: 'terminal' })
+  await ui.press({ key: 'tab-gemini' })
+  const all = await texts(ui)
+  expect(all.find(t => /^5h /.test(t))).toMatch(/40%/)
+  expect(all.some(t => /^agy usage failed, as of 10m ago$/.test(t))).toBe(true)
   await ui.unmount()
 })
