@@ -9,7 +9,7 @@ It is early and small. It will grow as new parts are built, and this page lists 
 | Part | What it does | Status |
 | --- | --- | --- |
 | [Global rules](#global-rules) | One rules file that Claude Code and Codex both follow, in every repo | Ready |
-| [Studio pane](#studio-pane) | A Claude Code side pane with session info, Claude and Codex usage, and running agents | Ready |
+| [Studio pane](#studio-pane) | A Claude Code side pane with session info, Claude, Codex and Gemini usage, and running agents | Ready |
 | [Workflows](#workflows) | Slash commands for fixing bugs, adding features, building and reviving projects, UI and session reviews | Ready for web |
 | [Second reviewer](#second-reviewer) | Gemini or Codex reviews each PR beside the two main reviewers | Ready |
 
@@ -51,7 +51,7 @@ The pane sits beside the chat in Claude Code. It opens on its own in a terminal 
 /plugin install studio-pane@studio-201
 ```
 
-The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. Codex is optional, and the Codex tab fills in once Codex has run on the same machine.
+The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. Codex is optional, and the Codex tab fills in once Codex has run on the same machine. Gemini is optional too. The Gemini tab reads `agy usage --json` every 5 minutes, which uses no quota, and shows the Gemini 5-hour and weekly limits. Without `agy` it says "agy not found".
 
 ### What it shows
 
@@ -64,8 +64,8 @@ The pane is a Claude Code mod. It was built and tested on Claude Code 2.1.333. C
  Folder   ~/Documents/studio-201
  Mode     none
 
-▾ Usage ── Claude 22% · Codex 6% ─
-  [Claude]  Codex
+▾ Usage ── Cl 22 Cx 6 Ge 33 ──────
+  [Claude]  Codex   Gemini
  Model Opus 5.5
  5h  ██░░░░░░  22%  resets 2h 10m
  7d  ███░░░░░  31%  resets 3d 4h
