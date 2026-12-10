@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const NOW = Date.UTC(2026, 11, 9, 12)
 const HOUR = 3600000
@@ -41,11 +41,13 @@ const AGY_USAGE = JSON.stringify({
   },
 })
 
-type Agy = 'ok' | 'missing' | 'fails' | 'garbage'
+type Agy = 'ok' | 'missing' | 'fails' | 'garbage' | 'null' | 'nogemini'
 
-const engine = (on: any, agy: Agy) => {
-  on('clock.now', () => ({ value: NOW }))
-  on('clock.every', () => ({ value: undefined }))
+// `agy` is read on each call, so a test can change it between refreshes.
+const engine = (on: any, agy: Agy | { mode: Agy }, stored: Record<string, unknown> = {}) => {
+  const mode = () => (typeof agy === 'string' ? agy : agy.mode)
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on, stored)
   on('command.register', () => ({ value: { command: 'studio-pane' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -63,20 +65,20 @@ const engine = (on: any, agy: Agy) => {
   on('process.run', (_: any, e: any) => {
     const [cmd, , script] = e.argv as string[]
     const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
-    if (cmd === 'sh' && script?.includes('command -v agy')) return agy === 'missing' ? out('', 1) : out('/fake/bin/agy\n')
+    if (cmd === 'sh' && script?.includes('command -v agy')) return mode() === 'missing' ? out('', 1) : out('/fake/bin/agy\n')
     if (cmd === 'sh') return out('/home/t')
     if (cmd === '/fake/bin/agy') {
       expect(e.argv.slice(1)).toEqual(['usage', '--json'])
-      return agy === 'fails' ? out('', 1) : agy === 'garbage' ? out('not json') : out(AGY_USAGE)
+      const m = mode()
+      if (m === 'fails') return out('', 1)
+      if (m === 'garbage') return out('not json')
+      if (m === 'null') return out('null')
+      if (m === 'nogemini') return out(JSON.stringify({ command: { data: { groups: [{ name: 'Claude and GPT models', buckets: [] }] } } }))
+      return out(AGY_USAGE)
     }
     return out('', 1)
   })
-  const store = new Map<string, unknown>()
-  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
-  on('store.set', (_: any, e: any) => {
-    store.set(e.key, e.value)
-    return { value: undefined }
-  })
+  return clock
 }
 
 const start = ($: any) => $.session.start({ cwd: '/tmp/repo', surface: 'terminal', isInteractive: true })
@@ -94,6 +96,7 @@ test('C1: the Gemini tab shows the 5h and 7d limits from agy usage', async ($, o
     expect(all.find(t => /^5h /.test(t))).toMatch(/33%\s+resets 2h 0m/)
     expect(all.find(t => /^7d /.test(t))).toMatch(/9%\s+resets 3d 0h/)
     expect(all.some(t => /Claude and GPT|90%/.test(t))).toBe(false)
+    expect(all.some(t => /^as of 0m ago$/.test(t))).toBe(true)
     await ui.press({ key: 'tab-claude' })
     await ui.unmount()
   }
@@ -119,6 +122,8 @@ for (const [agy, message] of [
   ['missing', /agy not found/],
   ['fails', /agy usage failed/],
   ['garbage', /agy usage failed/],
+  ['null', /agy usage failed/],
+  ['nogemini', /agy usage failed/],
 ] as const) {
   test(`C3: agy ${agy} shows a message and the other tabs still render`, async ($, on) => {
     engine(on, agy)
@@ -134,3 +139,30 @@ for (const [agy, message] of [
     await ui.unmount()
   })
 }
+
+test('C1: the Gemini tab shows a pace line from stored readings', async ($, on) => {
+  // 30 minutes ago the 5h window was at 3%. It is at 33% now, so it runs out in about 67 minutes, before the reset in 2h.
+  const earlier = { at: NOW - 30 * 60000, five: { used: 3, resetsAt: NOW + 2 * HOUR } }
+  engine(on, 'ok', { geminiReadings: [earlier] })
+  await start($)
+  const ui = await $.ui.mount({ ...pane(34), surface: 'terminal' })
+  await ui.press({ key: 'tab-gemini' })
+  expect((await texts(ui)).some(t => /out .* at this pace/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('C3: a failed refresh keeps the last Gemini numbers and says how old they are', async ($, on) => {
+  const agy = { mode: 'ok' as Agy }
+  const clock = engine(on, agy)
+  await start($)
+  await clock.settle()
+  agy.mode = 'fails'
+  await clock.advance(5 * 60000)
+  const ui = await $.ui.mount({ ...pane(34), surface: 'terminal' })
+  expect((await texts(ui)).find(t => /[▸▾] Usage/.test(t))).toMatch(/Ge 33%/)
+  await ui.press({ key: 'tab-gemini' })
+  const all = await texts(ui)
+  expect(all.find(t => /^5h /.test(t))).toMatch(/33%/)
+  expect(all.some(t => /^agy usage failed, as of 5m ago$/.test(t))).toBe(true)
+  await ui.unmount()
+})

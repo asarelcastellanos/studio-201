@@ -7,7 +7,7 @@
     {
       "name": "studio-pane",
       "source": "./plugins/studio-pane",
-      "description": "Side pane with session info, Claude and Codex usage, and running agents"
+      "description": "Side pane with session info, Claude, Codex and Gemini usage, and running agents"
     },
     {
       "name": "studio",
