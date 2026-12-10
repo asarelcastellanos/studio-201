@@ -1145,6 +1145,9 @@ def cmd_qa(a):
 
 # ---------- review ----------
 
+GEMINI_MODEL = "gemini-4-neon-high"
+SECOND_NOTE = ("\n\nYou are a read-only reviewer. Do not edit, create or delete any file and do not run shell "
+               "commands. Reply only with your review in the format above.")
 FINDING_RE = re.compile(r"^(issue|suggestion|question|nitpick)\s*(\((blocking|non-blocking)\))?\s*:", re.I | re.M)
 
 
@@ -1220,18 +1223,76 @@ def cmd_review(a):
             (d / f"{key}.log").open("a").write(out)
         return key, code
 
-    with ThreadPoolExecutor(2) as ex:
-        res = list(ex.map(run, files))
+    second = a.second or st.get("second_reviewer") or "none"
+    if a.second and st.get("second_reviewer") != a.second:
+        st["second_reviewer"] = a.second
+        st.setdefault("history", []).append({"at": dt.datetime.now().isoformat(timespec="seconds"),
+                                             "event": "set second_reviewer", "value": a.second})
+        save_state(root, st)
+    if second == "codex" and a.tool == "codex":
+        second = "claude"
+    with ThreadPoolExecutor(3) as ex:
+        jobs = [ex.submit(run, k) for k in files]
+        extra = ex.submit(run_second, second, files["standards"], d, root, a.timeout) if second != "none" else None
+        res = [j.result() for j in jobs]
+        skip = extra.result() if extra else None
     for k, code in res:
         if code:
             print(f"{k} reviewer exited {code}. Output in {d / (k + '.md')}")
+    if skip:
+        print(f"{second} reviewer skipped: {skip}. Claude's reviewers still ran.")
     report_review(d)
+
+
+def run_second(model, brief, d, root, timeout):
+    """Run the second standards reviewer. Return None on success, else a one-line reason. Never raises."""
+    reply = d / f"standards-{model}.md"
+    log = d / f"standards-{model}.log"
+    reply.unlink(missing_ok=True)
+    text = brief.read_text() + (SECOND_NOTE if model == "gemini" else "")
+    if model == "gemini":
+        cmd = ["agy", "-p", text, "--model", GEMINI_MODEL, "--mode", "plan", "--output-format", "json"]
+    elif model == "codex":
+        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-C", str(root),
+               "-o", str(reply), "-"]
+    else:
+        cmd = ["claude", "-p", "--no-session-persistence", "--tools", "Read,Grep,Glob,Bash",
+               "--allowedTools", "Read,Grep,Glob,Bash"]
+    env = base_env()
+    if not shutil.which(cmd[0], path=env.get("PATH")):
+        return f"{cmd[0]} not found on PATH"
+    try:
+        p = subprocess.run(cmd, cwd=root, env=env, input="" if model == "gemini" else text, capture_output=True,
+                           text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"timed out after {timeout}s"
+    except OSError as e:
+        return f"could not start {cmd[0]} ({e.strerror or e})"
+    log.write_text(p.stdout + p.stderr)
+    if p.returncode:
+        return f"{cmd[0]} exited {p.returncode}, log in {log}"
+    if model == "gemini":
+        try:
+            data = json.loads(p.stdout)
+        except json.JSONDecodeError:
+            return f"agy printed no JSON, log in {log}"
+        if data.get("status") != "SUCCESS":
+            return f"agy status {data.get('status')}, log in {log}"
+        out = data.get("response") or ""
+    elif model == "codex":
+        out = reply.read_text() if reply.exists() else ""
+    else:
+        out = p.stdout
+    if not out.strip():
+        return f"empty reply (a denied tool call ends a headless run quietly), log in {log}"
+    reply.write_text(out)
+    return None
 
 
 def report_review(d):
     blocking = 0
-    for key in ("spec", "standards"):
-        p = d / f"{key}.md"
+    seconds = [(f"standards ({m})", d / f"standards-{m}.md") for m in ("gemini", "codex", "claude")]
+    for key, p in [(k, d / f"{k}.md") for k in ("spec", "standards")] + [x for x in seconds if x[1].exists()]:
         if not p.exists():
             print(f"{key}: no reply at {p}")
             continue
@@ -4064,6 +4125,9 @@ def main():
     p.add_argument("--spec", help="the spec file, for large work whose claims live there")
     p.add_argument("--round", type=int, default=1)
     p.add_argument("--parse", action="store_true", help="only parse saved replies for this round")
+    p.add_argument("--second", choices=["gemini", "codex", "none"],
+                   help="a second standards reviewer from another model. Saved to state.json, so later rounds reuse it. "
+                        "codex with --tool codex runs Claude instead. A failed second reviewer is skipped with one line")
     p.add_argument("--timeout", type=int, default=900)
 
     p = add("widths", cmd_widths, "show or save the widths screen claims are proved at")

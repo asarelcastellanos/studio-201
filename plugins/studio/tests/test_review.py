@@ -106,7 +106,7 @@ class ReviewSecond(unittest.TestCase):
         args = json.loads(self.args_file.read_text())
         self.assertIn("gemini-4-neon-high", args)
         self.assertEqual(args[args.index("--mode") + 1], "plan")
-        self.assertIn("Standards reviewer", args[args.index("-p") + 1])
+        self.assertIn("code health", args[args.index("-p") + 1])
 
     def test_codex_as_second(self):
         r = self.review("--second", "codex")
