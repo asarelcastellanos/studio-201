@@ -388,7 +388,8 @@ const refresh = async ($: any) => {
       (): GeminiData => ({ readings: geminiData.readings, error: 'agy usage failed' }),
     )
     // Like Codex, a failed read keeps the last good numbers, shown with their age.
-    geminiData = gemini.latest ? gemini : { ...gemini, latest: geminiData.latest }
+    // After a restart nothing is in memory, so the last stored reading stands in.
+    geminiData = gemini.latest ? gemini : { ...gemini, latest: geminiData.latest ?? gemini.readings.at(-1) }
     if (gemini.latest) await $.store.set('geminiReadings', gemini.readings.slice(-2500))
   } finally {
     refreshing = false
@@ -563,8 +564,10 @@ export const register: Register = on => {
     const gSeven = live(geminiData.latest?.seven, now)
     // "▾ Usage ── " takes 11 columns and fill() keeps 3 for its tail, so the summary gets width - 14.
     const fullSummary = `Claude ${pct(cFive)} · Codex ${pct(xFive)} · Gemini ${pct(gFive)}`
-    const usageSummary =
-      fullSummary.length <= width - 14 ? fullSummary : `Cl ${pct(cFive)} Cx ${pct(xFive)} Ge ${pct(gFive)}`
+    const num = (w?: Window) => (w ? String(Math.round(w.used)) : '?')
+    const shortSummary = `Cl ${pct(cFive)} Cx ${pct(xFive)} Ge ${pct(gFive)}`
+    const usageSummary = [fullSummary, shortSummary].find(t => t.length <= width - 14) ??
+      `Cl ${num(cFive)} Cx ${num(xFive)} Ge ${num(gFive)}`
 
     const tabButton = (key: 'claude' | 'codex' | 'gemini', label: string) => (
       <Button
@@ -623,8 +626,9 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {!geminiData.latest ? (
           <Text dimColor>
-            {geminiData.error ?? 'agy not read yet'}.{' '}
-            {geminiData.error === 'agy not found' ? 'See the README.' : 'Run agy usage to see why.'}
+            {!geminiData.error
+              ? 'Reading agy usage…'
+              : `${geminiData.error}. ${geminiData.error === 'agy not found' ? 'See the README.' : 'Run agy usage to see why.'}`}
           </Text>
         ) : (
           <Box flexDirection="column">
