@@ -49,7 +49,7 @@ if mode == "null":
     print("null")
     sys.exit(0)
 if mode == "listresp":
-    print(json.dumps({"status": "SUCCESS", "response": []}))
+    print(json.dumps({"status": "SUCCESS", "response": ["x"]}))
     sys.exit(0)
 if mode == "error":
     print(json.dumps({"status": "ERROR", "response": "quota exhausted"}))
@@ -87,6 +87,7 @@ class ReviewSecond(unittest.TestCase):
             p = self.bin / name
             p.write_text(src)
             p.chmod(0o755)
+        (self.bin / "python3").symlink_to(sys.executable)
         self.args_file = t / "agy-args.json"
 
     def tearDown(self):
@@ -96,8 +97,8 @@ class ReviewSecond(unittest.TestCase):
         if not agy:
             (self.bin / "agy").unlink(missing_ok=True)
         env = dict(os.environ, FAKE_AGY_MODE=agy_mode, FAKE_AGY_ARGS=str(self.args_file))
-        # Keep the system dirs for git, sh and python3, but drop any real agy, claude or codex.
-        env["PATH"] = os.pathsep.join([str(self.bin), "/usr/bin", "/bin", str(Path(sys.executable).parent)])
+        # Only the fakes, a python3 link and the system dirs for git and sh, so no real agy, claude or codex.
+        env["PATH"] = os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])
         cmd = [sys.executable, "-I", str(STUDIO), "review", "--root", str(self.repo), "--tool", tool,
                "--base", "main", "--body", str(self.body), "--round", str(rnd), *extra]
         if timeout:
@@ -147,6 +148,18 @@ class ReviewSecond(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("claude found a bug", (self.round_dir() / "standards-claude.md").read_text())
         self.assertIn("=== standards (claude) reviewer: 1 findings", r.stdout)
+
+    def test_list_response_names_its_reason(self):
+        r = self.review("--second", "gemini", agy_mode="listresp")
+        self.assertIn("gemini reviewer skipped: agy response is not text", r.stdout)
+
+    def test_non_utf8_codex_reply_does_not_crash(self):
+        (self.bin / "codex").write_text(FAKE_CODEX.replace(
+            "printf 'issue (blocking): codex found a bug\\nCite:  C1 \"thing works\"\\nRepro: app.py line 1\\n'",
+            "printf '\\377\\376'"))
+        r = self.review("--second", "codex")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_skip_line_names_main_tool(self):
         r = self.review("--second", "gemini", agy_mode="fail", tool="codex")

@@ -1251,7 +1251,10 @@ def cmd_review(a):
 def run_second(model, brief, d, root, timeout):
     """Run the second standards reviewer. Return None on success, else a one-line reason. Never raises."""
     reply = d / f"standards-{model}.md"
-    reason = _run_second(model, brief, reply, d / f"standards-{model}.log", root, timeout)
+    try:
+        reason = _run_second(model, brief, reply, d / f"standards-{model}.log", root, timeout)
+    except Exception as e:  # the second reviewer is optional, so no failure of it may stop the review
+        reason = f"{type(e).__name__}: {e}"
     if reason:
         reply.unlink(missing_ok=True)
     return reason
@@ -1289,11 +1292,12 @@ def _run_second(model, brief, reply, log, root, timeout):
             return f"agy printed no JSON, log in {log}"
         if not isinstance(data, dict) or data.get("status") != "SUCCESS":
             return f"agy status {data.get('status') if isinstance(data, dict) else type(data).__name__}, log in {log}"
-        out = data.get("response") or ""
+        out = data.get("response")
+        out = "" if out is None else out
         if not isinstance(out, str):
             return f"agy response is not text, log in {log}"
     elif model == "codex":
-        out = reply.read_text() if reply.exists() else ""
+        out = reply.read_text(errors="replace") if reply.exists() else ""
     else:
         out = p.stdout
     if not out.strip():
@@ -4140,7 +4144,8 @@ def main():
     p.add_argument("--parse", action="store_true", help="only parse saved replies for this round")
     p.add_argument("--second", choices=["gemini", "codex", "none"],
                    help="a second standards reviewer from another model. Saved to state.json, so later rounds reuse it. "
-                        "codex with --tool codex runs Claude instead. A failed second reviewer is skipped with one line")
+                        "codex with --tool codex runs Claude instead. A failed second reviewer is skipped with one line. "
+                        "Ignored with --tool brief")
     p.add_argument("--timeout", type=int, default=900)
 
     p = add("widths", cmd_widths, "show or save the widths screen claims are proved at")
