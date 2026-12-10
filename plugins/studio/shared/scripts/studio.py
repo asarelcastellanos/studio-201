@@ -1204,6 +1204,9 @@ def cmd_review(a):
         p = d / f"{key}-brief.md"
         p.write_text(text)
         files[key] = p
+    for m in ("gemini", "codex", "claude"):
+        for ext in ("md", "log"):
+            (d / f"standards-{m}.{ext}").unlink(missing_ok=True)
     if a.tool == "brief":
         for k, p in files.items():
             print(f"{k} brief: {p}")
@@ -1226,6 +1229,9 @@ def cmd_review(a):
         return key, code
 
     second = a.second or st.get("second_reviewer") or "none"
+    if second not in ("gemini", "codex", "none"):
+        print(f"second reviewer skipped: state.json holds {second!r}, not gemini, codex or none.")
+        second = "none"
     if a.second and st.get("second_reviewer") != a.second:
         st["second_reviewer"] = a.second
         st.setdefault("history", []).append({"at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -1233,8 +1239,6 @@ def cmd_review(a):
         save_state(root, st)
     if second == "codex" and a.tool == "codex":
         second = "claude"
-    for m in ("gemini", "codex", "claude"):
-        (d / f"standards-{m}.md").unlink(missing_ok=True)
     with ThreadPoolExecutor(3) as ex:
         jobs = [ex.submit(run, k) for k in files]
         extra = ex.submit(run_second, second, files["standards"], d, root, a.timeout) if second != "none" else None
@@ -1263,7 +1267,7 @@ def run_second(model, brief, d, root, timeout):
 def _run_second(model, brief, reply, log, root, timeout):
     text = brief.read_text() + (SECOND_NOTE if model == "gemini" else "")
     if model == "gemini" and len(text.encode()) > AGY_ARG_MAX:
-        return f"brief is {len(text.encode()) // 1024} KB, over the {AGY_ARG_MAX // 1024} KB agy can take as an argument"
+        return f"brief is {len(text.encode()):,} bytes, over the {AGY_ARG_MAX:,} agy can take as an argument"
     if model == "gemini":
         cmd = ["agy", "-p", text, "--model", GEMINI_MODEL, "--mode", "plan", "--output-format", "json"]
     elif model == "codex":

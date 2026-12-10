@@ -32,7 +32,7 @@ cat > /dev/null
 printf 'issue (blocking): codex found a bug\\nCite:  C1 "thing works"\\nRepro: app.py line 1\\n' > "$out"
 """
 
-# FAKE_AGY_MODE: ok, empty, fail, error. Records its arguments for the test to read.
+# FAKE_AGY_MODE: ok, empty, fail, error, slow, notjson, null, listresp. Records its arguments for the test to read.
 FAKE_AGY = """#!/usr/bin/env python3
 import json, os, sys
 open(os.environ["FAKE_AGY_ARGS"], "w").write(json.dumps(sys.argv[1:]))
@@ -180,6 +180,24 @@ class ReviewSecond(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("gemini reviewer skipped: brief is", r.stdout)
         self.assertFalse(self.args_file.exists())
+
+    def test_brief_tool_ignores_second_and_clears_old_reply(self):
+        self.review("--second", "gemini")
+        self.args_file.unlink()
+        st = self.repo / ".studio" / "state.json"
+        st.unlink()
+        r = self.review("--second", "gemini", tool="brief")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.args_file.exists())
+        self.assertFalse((self.round_dir() / "standards-gemini.md").exists())
+        self.assertFalse(st.exists())
+
+    def test_bad_state_value_is_skipped(self):
+        (self.repo / ".studio" / "state.json").write_text(json.dumps({"second_reviewer": "Gemini"}))
+        r = self.review()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("second reviewer skipped: state.json holds 'Gemini'", r.stdout)
+        self.assertIn("blocking findings: 2", r.stdout)
 
     # C3
     def test_choice_persists_to_later_rounds(self):
