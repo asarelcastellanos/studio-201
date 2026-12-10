@@ -1,0 +1,136 @@
+import { expect, test } from 'claude-code/testing'
+
+const NOW = Date.UTC(2026, 11, 9, 12)
+const HOUR = 3600000
+
+const pane = (bodyColumns: number) =>
+  ({
+    plugin: 'studio-pane',
+    component: 'Pane',
+    requestId: 'studio-pane',
+    props: {
+      title: 'Studio',
+      isFocused: false,
+      bodyColumns,
+      placement: 'dock',
+      scroll: { offset: 0, bodyRows: 60 },
+      view: {},
+    },
+  }) as const
+
+// What `agy usage --json` printed on 2026-12-09, with the times moved to NOW.
+const AGY_USAGE = JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        {
+          name: 'Gemini Models',
+          buckets: [
+            { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.91, reset_time: new Date(NOW + 72 * HOUR).toISOString() },
+            { id: 'gemini-5h', window: '5h', remaining_fraction: 0.67, reset_time: new Date(NOW + 2 * HOUR).toISOString() },
+          ],
+        },
+        {
+          name: 'Claude and GPT models',
+          buckets: [{ id: '3p-5h', window: '5h', remaining_fraction: 0.1 }],
+        },
+      ],
+    },
+  },
+})
+
+type Agy = 'ok' | 'missing' | 'fails' | 'garbage'
+
+const engine = (on: any, agy: Agy) => {
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.every', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'studio-pane' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.usage', () => ({
+    value: {
+      context: { percent: 41 },
+      rateLimits: [{ kind: 'five_hour', percentUsed: 22, resetsAt: new Date(NOW + HOUR).toISOString() }],
+    },
+  }))
+  on('session.repo', () => ({ value: null }))
+  on('session.cwd', () => ({ value: '/tmp/repo' }))
+  on('agent.list', () => ({ value: [] }))
+  on('fs.exists', () => ({ value: false }))
+  on('process.run', (_: any, e: any) => {
+    const [cmd, , script] = e.argv as string[]
+    const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } })
+    if (cmd === 'sh' && script?.includes('command -v agy')) return agy === 'missing' ? out('', 1) : out('/fake/bin/agy\n')
+    if (cmd === 'sh') return out('/home/t')
+    if (cmd === '/fake/bin/agy') {
+      expect(e.argv.slice(1)).toEqual(['usage', '--json'])
+      return agy === 'fails' ? out('', 1) : agy === 'garbage' ? out('not json') : out(AGY_USAGE)
+    }
+    return out('', 1)
+  })
+  const store = new Map<string, unknown>()
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: any, e: any) => {
+    store.set(e.key, e.value)
+    return { value: undefined }
+  })
+}
+
+const start = ($: any) => $.session.start({ cwd: '/tmp/repo', surface: 'terminal', isInteractive: true })
+
+const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
+
+test('C1: the Gemini tab shows the 5h and 7d limits from agy usage', async ($, on) => {
+  engine(on, 'ok')
+  await start($)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...pane(34), surface })
+    await ui.press({ key: 'tab-gemini' })
+    const all = await texts(ui)
+    expect(all.some(t => /\[Gemini\]/.test(t))).toBe(true)
+    expect(all.find(t => /^5h /.test(t))).toMatch(/33%\s+resets 2h 0m/)
+    expect(all.find(t => /^7d /.test(t))).toMatch(/9%\s+resets 3d 0h/)
+    expect(all.some(t => /Claude and GPT|90%/.test(t))).toBe(false)
+    await ui.press({ key: 'tab-claude' })
+    await ui.unmount()
+  }
+})
+
+test('C2: the Usage header names Gemini and fits the pane width', async ($, on) => {
+  engine(on, 'ok')
+  await start($)
+  const narrow = await $.ui.mount({ ...pane(34), surface: 'terminal' })
+  const head = (await texts(narrow)).find(t => /[▸▾] Usage/.test(t))!
+  expect(head).toMatch(/Ge 33/)
+  expect(head.length).toBeLessThanOrEqual(34)
+  await narrow.unmount()
+
+  const wide = await $.ui.mount({ ...pane(60), surface: 'terminal' })
+  const wideHead = (await texts(wide)).find(t => /[▸▾] Usage/.test(t))!
+  expect(wideHead).toMatch(/Claude 22% · Codex \? · Gemini 33%/)
+  expect(wideHead.length).toBeLessThanOrEqual(60)
+  await wide.unmount()
+})
+
+for (const [agy, message] of [
+  ['missing', /agy not found/],
+  ['fails', /agy usage failed/],
+  ['garbage', /agy usage failed/],
+] as const) {
+  test(`C3: agy ${agy} shows a message and the other tabs still render`, async ($, on) => {
+    engine(on, agy)
+    await start($)
+    const ui = await $.ui.mount({ ...pane(34), surface: 'terminal' })
+    expect((await texts(ui)).find(t => /[▸▾] Usage/.test(t))).toMatch(/Ge \?/)
+    await ui.press({ key: 'tab-gemini' })
+    expect((await texts(ui)).some(t => message.test(t))).toBe(true)
+    await ui.press({ key: 'tab-claude' })
+    expect((await texts(ui)).find(t => /^5h /.test(t))).toMatch(/22%/)
+    await ui.press({ key: 'tab-codex' })
+    expect((await texts(ui)).some(t => /No use in the last 5h/.test(t))).toBe(true)
+    await ui.unmount()
+  })
+}
