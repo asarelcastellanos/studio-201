@@ -1,6 +1,6 @@
 # Reviewer briefs
 
-`studio.py review` builds each brief from the sections below, then adds the PR body, the diff and, for the standards reviewer, the project rules files. Edit a section here to change what a reviewer is told. Keep the four `##` headings, since the script finds them by name.
+`studio.py review` builds each brief from the sections below, then adds the PR body, the diff and, for the standards reviewer, the project rules files. With `--second gemini` or `--second codex`, another model gets the same standards brief. Edit a section here to change what a reviewer is told. Keep the four `##` headings, since the script finds them by name.
 
 ## Shared
 
