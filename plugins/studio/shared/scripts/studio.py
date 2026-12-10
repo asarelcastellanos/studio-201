@@ -11,7 +11,7 @@ Subcommands:
   repro     run a repro command once or in a loop, here or at another commit
   bisect    git bisect run with the repro copied into every step
   qa        run the repro at base and at head, write evidence and the QA table
-  review    build the two reviewer briefs and run them as fresh agents
+  review    build the two reviewer briefs and run them as fresh agents, plus an optional Gemini or Codex reviewer
   prcheck   check the PR body shape, title and diff for the current flow
   docscheck check docs/ against the allowed types, size caps and frozen specs
   ghcheck   check an issue or PR body and title, offline or through gh
