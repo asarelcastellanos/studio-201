@@ -39,6 +39,18 @@ open(os.environ["FAKE_AGY_ARGS"], "w").write(json.dumps(sys.argv[1:]))
 mode = os.environ.get("FAKE_AGY_MODE", "ok")
 if mode == "fail":
     sys.exit(3)
+if mode == "slow":
+    import time
+    time.sleep(5)
+if mode == "notjson":
+    print("agy crashed")
+    sys.exit(0)
+if mode == "null":
+    print("null")
+    sys.exit(0)
+if mode == "listresp":
+    print(json.dumps({"status": "SUCCESS", "response": []}))
+    sys.exit(0)
 if mode == "error":
     print(json.dumps({"status": "ERROR", "response": "quota exhausted"}))
     sys.exit(0)
@@ -80,7 +92,7 @@ class ReviewSecond(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def review(self, *extra, agy_mode="ok", agy=True, rnd=1, tool="claude"):
+    def review(self, *extra, agy_mode="ok", agy=True, rnd=1, tool="claude", timeout=None):
         if not agy:
             (self.bin / "agy").unlink(missing_ok=True)
         env = dict(os.environ, FAKE_AGY_MODE=agy_mode, FAKE_AGY_ARGS=str(self.args_file))
@@ -88,6 +100,8 @@ class ReviewSecond(unittest.TestCase):
         env["PATH"] = os.pathsep.join([str(self.bin), "/usr/bin", "/bin", str(Path(sys.executable).parent)])
         cmd = [sys.executable, "-I", str(STUDIO), "review", "--root", str(self.repo), "--tool", tool,
                "--base", "main", "--body", str(self.body), "--round", str(rnd), *extra]
+        if timeout:
+            cmd += ["--timeout", str(timeout)]
         return run(cmd, self.repo, env)
 
     def round_dir(self, rnd=1):
@@ -116,7 +130,8 @@ class ReviewSecond(unittest.TestCase):
 
     # C2
     def test_gemini_failures_fall_back(self):
-        cases = {"empty": {}, "fail": {}, "error": {}, "missing": {"agy": False}}
+        cases = {"empty": {}, "fail": {}, "error": {}, "notjson": {}, "null": {}, "listresp": {},
+                 "slow": {"timeout": 1}, "missing": {"agy": False}}
         for n, (mode, kw) in enumerate(cases.items(), start=1):
             with self.subTest(mode=mode):
                 r = self.review("--second", "gemini", agy_mode=mode, rnd=n, **kw)
@@ -126,6 +141,32 @@ class ReviewSecond(unittest.TestCase):
                 skips = [l for l in r.stdout.splitlines() if l.startswith("gemini reviewer skipped:")]
                 self.assertEqual(len(skips), 1, r.stdout)
                 self.assertIn("blocking findings: 2", r.stdout)
+
+    def test_codex_main_tool_swaps_second_to_claude(self):
+        r = self.review("--second", "codex", tool="codex")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("claude found a bug", (self.round_dir() / "standards-claude.md").read_text())
+        self.assertIn("=== standards (claude) reviewer: 1 findings", r.stdout)
+
+    def test_skip_line_names_main_tool(self):
+        r = self.review("--second", "gemini", agy_mode="fail", tool="codex")
+        self.assertIn("The Codex reviewers still ran", r.stdout)
+
+    def test_rerun_drops_stale_second_reply(self):
+        self.review("--second", "gemini")
+        r = self.review("--second", "none")
+        self.assertFalse((self.round_dir() / "standards-gemini.md").exists())
+        self.assertNotIn("gemini found a bug", r.stdout)
+        self.assertIn("blocking findings: 2", r.stdout)
+
+    def test_huge_brief_skips_with_size_reason(self):
+        (self.repo / "big.txt").write_text("y" * 1_000_000)
+        run(["git", "add", "big.txt"], self.repo)
+        run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "big"], self.repo)
+        r = self.review("--second", "gemini")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("gemini reviewer skipped: brief is", r.stdout)
+        self.assertFalse(self.args_file.exists())
 
     # C3
     def test_choice_persists_to_later_rounds(self):
@@ -138,7 +179,7 @@ class ReviewSecond(unittest.TestCase):
 
     # C4
     def test_none_and_unset_run_two(self):
-        for n, extra in enumerate((("--second", "none"), ()), start=1):
+        for n, extra in enumerate(((), ("--second", "none")), start=1):
             with self.subTest(extra=extra):
                 r = self.review(*extra, rnd=n)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

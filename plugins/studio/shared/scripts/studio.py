@@ -1146,8 +1146,10 @@ def cmd_qa(a):
 # ---------- review ----------
 
 GEMINI_MODEL = "gemini-4-neon-high"
-SECOND_NOTE = ("\n\nYou are a read-only reviewer. Do not edit, create or delete any file and do not run shell "
-               "commands. Reply only with your review in the format above.")
+SECOND_NOTE = ("\n\nYou are a read-only reviewer. Do not edit, create or delete any file. Do not run shell commands, "
+               "even read-only ones. This run cannot approve them, and a denied command ends it with no reply. "
+               "Read files instead. Reply only with your review in the format above.")
+AGY_ARG_MAX = 900_000  # macOS ARG_MAX is 1 MiB, and agy takes the prompt only as an argument
 FINDING_RE = re.compile(r"^(issue|suggestion|question|nitpick)\s*(\((blocking|non-blocking)\))?\s*:", re.I | re.M)
 
 
@@ -1231,6 +1233,8 @@ def cmd_review(a):
         save_state(root, st)
     if second == "codex" and a.tool == "codex":
         second = "claude"
+    for m in ("gemini", "codex", "claude"):
+        (d / f"standards-{m}.md").unlink(missing_ok=True)
     with ThreadPoolExecutor(3) as ex:
         jobs = [ex.submit(run, k) for k in files]
         extra = ex.submit(run_second, second, files["standards"], d, root, a.timeout) if second != "none" else None
@@ -1240,16 +1244,23 @@ def cmd_review(a):
         if code:
             print(f"{k} reviewer exited {code}. Output in {d / (k + '.md')}")
     if skip:
-        print(f"{second} reviewer skipped: {skip}. Claude's reviewers still ran.")
+        print(f"{second} reviewer skipped: {skip}. The {a.tool.capitalize()} reviewers still ran.")
     report_review(d)
 
 
 def run_second(model, brief, d, root, timeout):
     """Run the second standards reviewer. Return None on success, else a one-line reason. Never raises."""
     reply = d / f"standards-{model}.md"
-    log = d / f"standards-{model}.log"
-    reply.unlink(missing_ok=True)
+    reason = _run_second(model, brief, reply, d / f"standards-{model}.log", root, timeout)
+    if reason:
+        reply.unlink(missing_ok=True)
+    return reason
+
+
+def _run_second(model, brief, reply, log, root, timeout):
     text = brief.read_text() + (SECOND_NOTE if model == "gemini" else "")
+    if model == "gemini" and len(text.encode()) > AGY_ARG_MAX:
+        return f"brief is {len(text.encode()) // 1024} KB, over the {AGY_ARG_MAX // 1024} KB agy can take as an argument"
     if model == "gemini":
         cmd = ["agy", "-p", text, "--model", GEMINI_MODEL, "--mode", "plan", "--output-format", "json"]
     elif model == "codex":
@@ -1276,9 +1287,11 @@ def run_second(model, brief, d, root, timeout):
             data = json.loads(p.stdout)
         except json.JSONDecodeError:
             return f"agy printed no JSON, log in {log}"
-        if data.get("status") != "SUCCESS":
-            return f"agy status {data.get('status')}, log in {log}"
+        if not isinstance(data, dict) or data.get("status") != "SUCCESS":
+            return f"agy status {data.get('status') if isinstance(data, dict) else type(data).__name__}, log in {log}"
         out = data.get("response") or ""
+        if not isinstance(out, str):
+            return f"agy response is not text, log in {log}"
     elif model == "codex":
         out = reply.read_text() if reply.exists() else ""
     else:
