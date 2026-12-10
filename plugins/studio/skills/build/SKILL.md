@@ -66,7 +66,7 @@ Codex note: the `workspace-write` sandbox blocks writes to `.git`, blocks local 
 6. **Build loop.** Follow `references/plan.md`, section "Loop".
    - `studio.py tickets ready` lists what can start: no open blocker, no shared planned files, at most 3 running.
    - For each: `studio.py tickets start N`, then `studio.py tickets run N --tool <claude|codex>`. The coder runs in the background in its own worktree with the filled brief. You stay free.
-   - When a coder exits (`studio.py tickets wait N` or `tickets show`), read its report. Then, in its worktree (`--root <worktree>`), run `studio.py review --tool <you>` and `studio.py qa` for each claim. Sort the findings. A fix goes back to the coder with `tickets run N` and a note, or you make it yourself in that worktree.
+   - When a coder exits (`studio.py tickets wait N` or `tickets show`), read its report. Then, in its worktree (`--root <worktree>`), run `studio.py review --tool <you> --second <choice>` and `studio.py qa` for each claim. Sort the findings. A fix goes back to the coder with `tickets run N` and a note, or you make it yourself in that worktree.
    - Record verdicts with `studio.py tickets status N --status pr --pr <n> --verdict C1=VERIFIED`.
    - Merge one at a time. Ask the owner as one action: "squash-merge #<pr> and delete its branch?" After a yes, run `gh pr merge` as in `/feature`, then `studio.py tickets merged N`. With no GitHub remote, `studio.py tickets merged N --local`. It rebases the other open branches and reruns the suite.
    - A bug found mid-ticket that is in scope becomes a bug ticket. A new idea goes to Later.

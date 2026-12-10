@@ -1,6 +1,6 @@
 # Studio 201
 
-Studio 201 is a toolkit for building software with Claude Code and Codex. It gives both tools one set of working rules, and adds a side pane to Claude Code that shows your session, your usage and your running agents at a glance.
+Studio 201 is a toolkit for building software with Claude Code and Codex. It gives both tools one set of working rules, and adds a side pane to Claude Code that shows your session, your usage and your running agents at a glance. Gemini or Codex can review each PR as a second model.
 
 It is early and small. It will grow as new parts are built, and this page lists only what works today.
 
@@ -11,6 +11,7 @@ It is early and small. It will grow as new parts are built, and this page lists 
 | [Global rules](#global-rules) | One rules file that Claude Code and Codex both follow, in every repo | Ready |
 | [Studio pane](#studio-pane) | A Claude Code side pane with session info, Claude and Codex usage, and running agents | Ready |
 | [Workflows](#workflows) | Slash commands for fixing bugs, adding features, building and reviving projects, UI and session reviews | Ready for web |
+| [Second reviewer](#second-reviewer) | Gemini or Codex reviews each PR beside the two main reviewers | Ready |
 
 ## Global rules
 
@@ -95,6 +96,22 @@ Slash commands for kinds of work. They ship in the `studio` plugin and run in Cl
 | /studio | Suggests which command fits a request |
 
 Install, examples and test status for each command are in [docs/workflows.md](docs/workflows.md).
+
+### Second reviewer
+
+`/fix`, `/feature` and `/build` review each PR with two reviewers from the tool running the flow, Claude or Codex. One checks the change against its claims, and one checks code health. Before the first review, the flow asks which second model also checks code health.
+
+| Answer | What runs | Needs |
+| --- | --- | --- |
+| Gemini | Gemini 4 Neon High through the Antigravity CLI, read-only in plan mode | `agy` on PATH, signed in to Google. Tested with Google AI Pro |
+| Codex | Codex in its read-only sandbox | `codex` on PATH, signed in |
+| none | The two main reviewers only | nothing |
+
+- The answer is saved in `.studio/state.json`, so later rounds reuse it.
+- If the second reviewer fails, times out or runs out of quota, the review prints one skip line and the two main reviews still count.
+- A Gemini review of a 300-line PR took about 2.5 minutes and used 1 to 2% of the Gemini 5-hour limit.
+- When Codex runs the flow, choosing Codex runs Claude as the second reviewer.
+- Install `agy` with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once to sign in. The script runs `agy install`, which edits your shell profile.
 
 ## License
 

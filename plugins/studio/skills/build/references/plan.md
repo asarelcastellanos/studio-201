@@ -81,7 +81,7 @@ Parallel rules, which `tickets ready` applies:
 Per ticket, after its coder exits:
 
 1. Read the coder's report: Changed, Checks, Questions, Notes. A question goes to the owner, or you answer it from the spec and rerun the coder with `tickets run N`.
-2. In the worktree, run `studio.py review --root <worktree> --tool <you> --body <worktree>/.studio/pr/tN.md --round 1`. Sort findings: fix, dismiss with a reason, or ask the owner. A fix goes back to the coder, or you make it in that worktree. 3 rounds still blocking: stop and ask the owner.
+2. In the worktree, run `studio.py review --root <worktree> --tool <you> --body <worktree>/.studio/pr/tN.md --round 1 --second <choice>`. `<choice>` is the owner's answer to "Second reviewer for this version: Gemini, Codex or none?", asked once before the first review. Pass it every time, since each worktree has its own state. Sort findings: fix, dismiss with a reason, or ask the owner. A fix goes back to the coder, or you make it in that worktree. 3 rounds still blocking: stop and ask the owner.
 3. Run `studio.py qa --root <worktree> --id C<n> --claim "<claim>" --cmd "<proof>" --overlay <proof files> --suite` for each claim. Add `--screen` for a screen claim. Only VERIFIED passes.
 4. Push the branch and open the PR with `gh pr create` (the coder may have done this). `studio.py ghcheck --pr <n>`.
 5. Record the verdicts with `tickets status`.

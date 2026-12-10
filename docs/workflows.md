@@ -39,8 +39,8 @@ codex plugin add studio@studio-201
 
 ```
 repro fails --> cause --> fix --> repro passes --> review --> PR
-                bisect,           full suite       2 reviewers
-                ranked guesses
+                bisect,           full suite       2 reviewers,
+                ranked guesses                     +1 optional
 ```
 
 The PR shows the repro failing before the fix and passing after it. A fix that needs a redesign stops and tells you to run `/feature` with the repro as its first claim.
@@ -59,6 +59,8 @@ size --> grill --> spec, slices --> claims --> review --> QA --> PR
 ```
 
 Large work gets a spec in `docs/specs/` and one GitHub sub-issue per slice under a parent issue.
+
+Review runs a spec reviewer and a standards reviewer from the tool running the flow. Before the first round, the flow asks whether Gemini or Codex adds a second standards review. See [Second reviewer](../README.md#second-reviewer).
 
 ## /build
 

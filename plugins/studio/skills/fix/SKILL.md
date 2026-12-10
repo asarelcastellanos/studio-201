@@ -90,7 +90,7 @@ Codex note: the `workspace-write` sandbox blocks writes to `.git` and blocks loc
    - Small fixes stop here. Go to step 10.
 
 9. **Review and QA** (medium only).
-   - Run `studio.py review --tool <you> --body .studio/pr/<slug>.md --round 1`. `<you>` is `claude` or `codex`. It starts two fresh reviewers in parallel, the spec reviewer and the standards reviewer, and drops any finding without a `Cite:` and a `Repro:` line.
+   - Run `studio.py review --tool <you> --body .studio/pr/<slug>.md --round 1`. `<you>` is `claude` or `codex`. It starts two fresh reviewers in parallel, the spec reviewer and the standards reviewer, and drops any finding without a `Cite:` and a `Repro:` line. Before round 1, if `.studio/state.json` has no `second_reviewer`, ask the owner "Second reviewer for this session: Gemini, Codex or none?" in chat and add `--second <answer>`. The script saves it, so later rounds reuse it. The chosen model runs a third, standards-only reviewer. If it fails, the script prints one skip line and the two main reviews still count.
    - Sort each finding. Fix it and commit, dismiss it with a reason, or ask the owner. Post the round as one PR review comment with `gh pr comment <n> --body-file <file>`.
    - Re-review the changed lines with `--round 2`. After 3 rounds with a blocking finding, stop and ask the owner.
    - Then run `studio.py qa --cmd "<repro cmd>" --overlay <repro files> --suite --claim "<claim>"`. It builds and runs the repro in a base worktree, where it must fail, and at head, where it must pass, and runs the full suite at both. Add `--serve` for an HTTP repro and `--runs 20` for an intermittent one.
