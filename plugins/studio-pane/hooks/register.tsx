@@ -58,10 +58,12 @@ FNR == 1 { print "F" }
 }`
 
 type ClaudeData = { cost: number; readings: Reading[] }
+type GeminiData = { readings: Reading[]; latest?: Reading; error?: string }
 type CodexData = { seenAt?: number; model?: string; cost: number; latest?: Reading; readings: Reading[]; asOf?: number }
 
 let claudeData: ClaudeData = { cost: 0, readings: [] }
 let codexData: CodexData = { cost: 0, readings: [] }
+let geminiData: GeminiData = { readings: [] }
 let busy = false
 let refreshing = false
 let started = false
@@ -322,6 +324,39 @@ const readCodex = async ($: any, now: number): Promise<CodexData> => {
   return { seenAt, model: lastModel, cost, latest, readings, asOf: latest?.at }
 }
 
+// agy is the Antigravity CLI. Its installer puts it in ~/.local/bin, which a GUI-started session may lack on PATH.
+const AGY_FIND = 'command -v agy 2>/dev/null || { [ -x "$HOME/.local/bin/agy" ] && printf %s "$HOME/.local/bin/agy"; }'
+
+// `agy usage --json`: command.data.groups[].buckets[] with window '5h' or 'weekly', remaining_fraction and reset_time.
+const readGemini = async ($: any, now: number, stored: Reading[]): Promise<GeminiData> => {
+  const found = await $.process.run(['sh', '-c', AGY_FIND], { timeoutMs: 3000 }).catch(() => undefined)
+  const agy = found?.stdout.trim()
+  if (!agy) return { readings: stored, error: 'agy not found' }
+  const failed = { readings: stored, error: 'agy usage failed' }
+  const run = await $.process.run([agy, 'usage', '--json'], { timeoutMs: 20000 }).catch(() => undefined)
+  if (!run || run.exitCode !== 0) return failed
+  let data: any
+  try {
+    data = JSON.parse(run.stdout)
+  } catch {
+    return failed
+  }
+  const groups = data?.command?.data?.groups
+  const group = Array.isArray(groups) ? groups.find((g: any) => /gemini/i.test(g?.name ?? '')) : undefined
+  const win = (name: string): Window | undefined => {
+    const b = Array.isArray(group?.buckets) ? group.buckets.find((x: any) => x?.window === name) : undefined
+    if (typeof b?.remaining_fraction !== 'number') return undefined
+    const reset = Date.parse(b.reset_time ?? '')
+    return {
+      used: Math.max(0, Math.min(100, (1 - b.remaining_fraction) * 100)),
+      resetsAt: Number.isFinite(reset) ? reset : undefined,
+    }
+  }
+  const latest: Reading = { at: now, five: win('5h'), seven: win('weekly') }
+  if (!latest.five && !latest.seven) return failed
+  return { readings: [...stored, latest], latest }
+}
+
 const claudeWindows = (usage: any): Reading => {
   const get = (kind: string): Window | undefined => {
     const r = usage.rateLimits.find((x: any) => x.kind === kind)
@@ -346,6 +381,11 @@ const refresh = async ($: any) => {
     const cost = await readClaudeCost($, windowStart).catch(() => claudeData.cost)
     claudeData = { cost, readings }
     codexData = await readCodex($, now).catch(() => codexData)
+    const geminiStored = ((await $.store.get('geminiReadings')) as Reading[] | undefined) ?? []
+    geminiData = await readGemini($, now, geminiStored.filter(r => r.at >= now - SEVEN_D - 3600000)).catch(
+      () => ({ readings: geminiData.readings, error: 'agy usage failed' }),
+    )
+    if (geminiData.latest) await $.store.set('geminiReadings', geminiData.readings.slice(-2500))
   } finally {
     refreshing = false
     $.ui.invalidate('ui.render')
@@ -422,7 +462,7 @@ export const register: Register = on => {
     const usageOpen = usageStored !== false
     const agentsOpen = agentsStored !== false
     const commandsOpen = commandsStored === true
-    const tab = tabStored === 'codex' ? 'codex' : 'claude'
+    const tab = tabStored === 'codex' || tabStored === 'gemini' ? tabStored : 'claude'
 
     const branchRun = await $.process
       .run(['git', '-C', cwd, 'branch', '--show-current'], { timeoutMs: 2000 })
@@ -515,9 +555,15 @@ export const register: Register = on => {
     const xSeven = live(codexData.latest?.seven, now)
     const codexRecent = codexData.seenAt !== undefined && now - codexData.seenAt < FIVE_H
     const pct = (w?: Window) => (w ? `${Math.round(w.used)}%` : '?')
-    const usageSummary = `Claude ${pct(cFive)} · Codex ${pct(xFive)}`
+    const gFive = live(geminiData.latest?.five, now)
+    const gSeven = live(geminiData.latest?.seven, now)
+    const num = (w?: Window) => (w ? String(Math.round(w.used)) : '?')
+    // "▾ Usage ── " takes 11 columns and fill() keeps 3 for its tail, so the summary gets width - 14.
+    const fullSummary = `Claude ${pct(cFive)} · Codex ${pct(xFive)} · Gemini ${pct(gFive)}`
+    const usageSummary =
+      fullSummary.length <= width - 14 ? fullSummary : `Cl ${num(cFive)} Cx ${num(xFive)} Ge ${num(gFive)}`
 
-    const tabButton = (key: 'claude' | 'codex', label: string) => (
+    const tabButton = (key: 'claude' | 'codex' | 'gemini', label: string) => (
       <Button
         key={`tab-${key}`}
         plain
@@ -566,6 +612,22 @@ export const register: Register = on => {
         {!codexRecent && <Text dimColor>No use in the last 5h</Text>}
         {codexRecent && codexData.asOf !== undefined && (
           <Text dimColor>as of {span(now - codexData.asOf)} ago</Text>
+        )}
+      </Box>
+    )
+
+    const geminiTab = (
+      <Box flexDirection="column">
+        {geminiData.error ? (
+          <Text dimColor>{geminiData.error}. See the README.</Text>
+        ) : (
+          <Box flexDirection="column">
+            {limitRow('5h', gFive)}
+            {paceRow(forecast(geminiData.readings, r => r.five, 3600000, now))}
+            {limitRow('7d', gSeven)}
+            {paceRow(forecast(geminiData.readings, r => r.seven, 86400000, now))}
+            {geminiData.latest && <Text dimColor>as of {span(now - geminiData.latest.at)} ago</Text>}
+          </Box>
         )}
       </Box>
     )
@@ -683,8 +745,10 @@ export const register: Register = on => {
               {tabButton('claude', 'Claude')}
               <Text> </Text>
               {tabButton('codex', 'Codex')}
+              <Text> </Text>
+              {tabButton('gemini', 'Gemini')}
             </Box>
-            {tab === 'claude' ? claudeTab : codexTab}
+            {tab === 'claude' ? claudeTab : tab === 'codex' ? codexTab : geminiTab}
           </Box>
         )}
         <Text> </Text>
